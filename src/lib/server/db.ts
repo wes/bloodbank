@@ -79,7 +79,7 @@ export interface PackageRow {
 }
 
 export function rebuildFts() {
-	db.exec(`DELETE FROM packages_fts;`);
+	db.exec(`INSERT INTO packages_fts(packages_fts) VALUES('delete-all');`);
 	const rows = db
 		.prepare(
 			`SELECT p.id, p.name, p.summary, r.owner, r.name AS repo

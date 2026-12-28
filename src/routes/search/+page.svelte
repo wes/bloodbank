@@ -1,11 +1,13 @@
 <script lang="ts">
+	import Seo from '#lib/components/Seo.svelte';
 	import PackageCard from '#lib/components/PackageCard.svelte';
 	let { data } = $props();
 </script>
 
-<svelte:head>
-	<title>{data.q ? `${data.q} — search` : 'Search'} · bloodbank</title>
-</svelte:head>
+<Seo
+	title="{data.q ? `${data.q} — search` : 'search'} · bloodbank"
+	description="Search packages for the Blood programming language."
+/>
 
 <div class="results">
 	<div class="wrap">

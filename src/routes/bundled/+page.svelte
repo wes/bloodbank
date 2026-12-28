@@ -1,11 +1,14 @@
 <script lang="ts">
+	import Seo from '#lib/components/Seo.svelte';
 	import PackageCard from '#lib/components/PackageCard.svelte';
 	let { data } = $props();
 </script>
 
-<svelte:head>
-	<title>Toolchain packages · bloodbank</title>
-</svelte:head>
+<Seo
+	title="toolchain packages · bloodbank"
+	description="Every package that ships with the Blood toolchain — http, sql, ui, grpc and friends — depend on them by bare name."
+	url="https://bloodbank.sh/bundled"
+/>
 
 <div class="results">
 	<div class="wrap">

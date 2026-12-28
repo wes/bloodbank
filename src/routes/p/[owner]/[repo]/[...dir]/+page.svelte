@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Seo from '#lib/components/Seo.svelte';
 	let { data } = $props();
 	const p = $derived(data.pkg);
 
@@ -19,10 +20,13 @@
 	}
 </script>
 
-<svelte:head>
-	<title>{p.name} · bloodbank</title>
-	<meta name="description" content={p.summary} />
-</svelte:head>
+<Seo
+	title="{p.name} · bloodbank"
+	description={p.summary ||
+		`${p.name}: a package for the Blood programming language by ${p.owner}.`}
+	url="https://bloodbank.sh/p/{p.owner}/{p.repo}{p.dir ? '/' + p.dir : ''}"
+	image="https://bloodbank.sh/og/p/{p.owner}/{p.repo}{p.dir ? '/' + p.dir : ''}"
+/>
 
 <div class="pkg-head">
 	<div class="wrap">

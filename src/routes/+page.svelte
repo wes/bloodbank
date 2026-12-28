@@ -1,21 +1,30 @@
 <script lang="ts">
 	import PackageCard from '#lib/components/PackageCard.svelte';
+	import Seo from '#lib/components/Seo.svelte';
 	let { data } = $props();
+
+	const ldJson = JSON.stringify({
+		'@context': 'https://schema.org',
+		'@type': 'WebSite',
+		name: 'bloodbank',
+		url: 'https://bloodbank.sh/',
+		description: 'The unofficial package index for the Blood programming language.',
+		potentialAction: {
+			'@type': 'SearchAction',
+			target: { '@type': 'EntryPoint', urlTemplate: 'https://bloodbank.sh/search?q={q}' },
+			'query-input': 'required name=q'
+		}
+	});
 </script>
 
+<Seo
+	title="bloodbank — the Blood package index"
+	description="Search {data.stats.packages} packages for the Blood programming language: community libraries, toolchain packages, capability requirements, install commands, and a playground."
+	url="https://bloodbank.sh/"
+/>
+
 <svelte:head>
-	<title>bloodbank — the Blood package index</title>
-	<meta
-		name="description"
-		content="Search and browse packages for the Blood programming language: community libraries, toolchain packages, capability requirements and install commands."
-	/>
-	<link rel="canonical" href="https://bloodbank.sh/" />
-	<meta property="og:title" content="bloodbank — the Blood package index" />
-	<meta
-		property="og:description"
-		content="Every package.blood on GitHub, indexed — with the capabilities each package asks for."
-	/>
-	<meta property="og:url" content="https://bloodbank.sh/" />
+	{@html `<script type="application/ld+json">${ldJson}</script>`}
 </svelte:head>
 
 <div class="hero">

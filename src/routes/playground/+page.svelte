@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Seo from '#lib/components/Seo.svelte';
 	const EXAMPLES: Record<string, { label: string; code: string }> = {
 		fizzbuzz: {
 			label: 'fizzbuzz',
@@ -122,13 +123,11 @@ pub fn main() needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
 	}
 </script>
 
-<svelte:head>
-	<title>playground · bloodbank</title>
-	<meta
-		name="description"
-		content="Run Blood code in your browser. Sandboxed by Blood's own capability system."
-	/>
-</svelte:head>
+<Seo
+	title="playground · bloodbank"
+	description="Run Blood code in your browser — real blood run on the server, sandboxed by Blood's own capability system."
+	url="https://bloodbank.sh/playground"
+/>
 
 <div class="results">
 	<div class="wrap">

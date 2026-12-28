@@ -99,7 +99,10 @@ export function parseManifest(src: string): ParsedManifest {
 /** First sentence-ish summary of a doc comment, markdown-ish stripped. */
 export function docSummary(doc: string): string {
 	const text = doc
-		.replace(/EARLY PRE-ALPHA[^.]*\.\s*(Do not use in production\.)?\s*(APIs will change\.)?/i, '')
+		.replace(/[^.!?\n]*EARLY PRE-ALPHA[^.!?]*[.!?]\s*/gi, '')
+		.replace(/[^.!?\n]*\bUNAUDITED\b[^.!?]*[.!?]\s*/gi, '')
+		.replace(/\s*Do not use (them |it )?in production\.\s*/gi, ' ')
+		.replace(/\s*(Their |Its |The )?APIs? will change\.\s*/gi, ' ')
 		.replace(/`/g, '')
 		.trim();
 	const firstPara = text.split(/\n\s*\n/)[0]?.replace(/\n/g, ' ') ?? '';
