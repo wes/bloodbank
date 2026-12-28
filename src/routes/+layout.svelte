@@ -5,7 +5,9 @@
 	import '@fontsource/ibm-plex-mono/700.css';
 	import '@fontsource/anton/400.css';
 	import '../app.css';
+	import { page } from '$app/state';
 	let { children } = $props();
+	const isHome = $derived(page.url.pathname === '/');
 </script>
 
 {#snippet drop()}
@@ -14,23 +16,30 @@
 		/></svg>
 {/snippet}
 
-<header class="site">
-	<div class="wrap">
-		<a href="/" class="logo">
-			{@render drop()}
-			<span class="mark">bloodbank</span>
-		</a>
-		<nav class="main">
-			<a href="/bundled">Toolchain</a>
-			<a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org ↗</a>
-			<a href="/playground">Playground</a>
-			<a class="soon" href="/" onclick={(e) => e.preventDefault()}>Docs<small>soon</small></a>
-		</nav>
-		<form action="/search" method="get">
-			<input type="search" name="q" placeholder="search packages…" aria-label="Search packages" />
-		</form>
-	</div>
-</header>
+{#if !isHome}
+	<header class="site">
+		<div class="wrap">
+			<a href="/" class="logo">
+				{@render drop()}
+				<span class="mark">bloodbank</span>
+			</a>
+			<nav class="main">
+				<a href="/bundled">Toolchain</a>
+				<a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org ↗</a>
+				<a href="/playground">Playground</a>
+				<a class="soon" href="/" onclick={(e) => e.preventDefault()}>Docs<small>soon</small></a>
+			</nav>
+			<form action="/search" method="get">
+				<input
+					type="search"
+					name="q"
+					placeholder="search packages…"
+					aria-label="Search packages"
+				/>
+			</form>
+		</div>
+	</header>
+{/if}
 
 {@render children()}
 

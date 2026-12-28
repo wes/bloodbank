@@ -210,6 +210,13 @@ input[type='search']:focus {
 	font-weight: 600;
 	font-variant-numeric: tabular-nums;
 }
+.hero .stats .play-link {
+	color: var(--red-hot);
+	letter-spacing: 0.06em;
+}
+.hero .stats .play-link:hover {
+	text-decoration: underline;
+}
 
 /* sections */
 section.band {
