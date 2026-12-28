@@ -177,8 +177,11 @@ section.band h2 a {
 
 .grid {
 	display: grid;
-	grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+	grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
 	gap: 14px;
+}
+.grid > * {
+	min-width: 0;
 }
 
 /* package card */
@@ -215,6 +218,8 @@ section.band h2 a {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+	flex: 1 1 auto;
+	min-width: 0;
 }
 .card .stars {
 	margin-left: auto;
@@ -314,13 +319,17 @@ section.band h2 a {
 
 .pkg-body {
 	display: grid;
-	grid-template-columns: 1fr 300px;
+	grid-template-columns: minmax(0, 1fr) 300px;
 	gap: 44px;
 	padding: 30px 0 70px;
 }
+.pkg-body > main,
+.pkg-body > aside {
+	min-width: 0;
+}
 @media (max-width: 800px) {
 	.pkg-body {
-		grid-template-columns: 1fr;
+		grid-template-columns: minmax(0, 1fr);
 	}
 }
 
@@ -455,4 +464,116 @@ footer.site .spacer {
 	color: var(--text-faint);
 	padding: 40px 0;
 	text-align: center;
+}
+
+/* ---------- mobile ---------- */
+@media (max-width: 720px) {
+	.wrap {
+		padding: 0 16px;
+	}
+
+	/* header: logo + search on row one, nav scrolls on row two */
+	header.site .wrap {
+		flex-wrap: wrap;
+		height: auto;
+		padding-top: 10px;
+		padding-bottom: 10px;
+		gap: 10px 14px;
+	}
+	.logo {
+		order: 1;
+	}
+	header.site form {
+		order: 2;
+		margin-left: auto;
+		flex: 1 1 120px;
+		min-width: 0;
+	}
+	header.site input[type='search'] {
+		width: 100%;
+		max-width: 260px;
+		float: right;
+	}
+	nav.main {
+		order: 3;
+		flex-basis: 100%;
+		overflow-x: auto;
+		white-space: nowrap;
+		gap: 16px;
+		scrollbar-width: none;
+		-webkit-overflow-scrolling: touch;
+	}
+	nav.main::-webkit-scrollbar {
+		display: none;
+	}
+
+	.hero {
+		padding: 44px 0 36px;
+	}
+	.hero h1 {
+		font-size: clamp(28px, 9vw, 36px);
+	}
+	.hero p.sub {
+		font-size: 15px;
+	}
+	.hero input[type='search'] {
+		font-size: 16px; /* prevents iOS zoom-on-focus */
+		padding: 12px 14px;
+	}
+	.hero .stats {
+		flex-wrap: wrap;
+		gap: 8px 20px;
+		padding: 0 8px;
+	}
+
+	.grid {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.pkg-head {
+		padding-top: 28px;
+	}
+	.pkg-head h1 {
+		font-size: clamp(22px, 7vw, 28px);
+		gap: 10px;
+	}
+	.pkg-head .crumbs {
+		overflow-wrap: anywhere;
+	}
+	.pkg-head .meta-row {
+		gap: 12px 18px;
+	}
+	.pkg-body {
+		gap: 28px;
+		padding: 22px 0 50px;
+	}
+
+	pre.snippet {
+		font-size: 12.5px;
+	}
+	ul.deps li {
+		flex-wrap: wrap;
+		row-gap: 2px;
+	}
+	ul.deps .src {
+		overflow-wrap: anywhere;
+	}
+
+	footer.site .wrap {
+		flex-direction: column;
+		gap: 8px;
+	}
+	footer.site .spacer {
+		display: none;
+	}
+}
+
+/* very narrow: keep cards and snippets inside the viewport */
+@media (max-width: 380px) {
+	.card {
+		padding: 14px;
+	}
+	.hero .stats {
+		font-size: 12.5px;
+	}
 }
