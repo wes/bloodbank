@@ -20,16 +20,24 @@
 
 <div class="hero">
 	<div class="wrap">
-		<h1>The <em>Blood</em> package index</h1>
+		<h1>
+			<svg viewBox="0 0 24 34" aria-hidden="true"><path
+					d="M12 1 C 9.5 8 1.5 17.5 1.5 23.5 a 10.5 10 0 0 0 21 0 C 22.5 17.5 14.5 8 12 1 Z"
+				/></svg>
+			bloodbank
+		</h1>
 		<p class="sub">
-			Every <code>package.blood</code> on GitHub, indexed — with the capabilities each package
-			asks for, so you know what you're letting in.
+			a <span class="stamp">stupidly complete</span> index of packages for a
+			<span class="stamp">stupidly fast</span> language. every
+			<code>package.blood</code> on github, with the <span class="stamp">capabilities</span> each
+			package asks for — so you know what you're letting in.
 		</p>
+		<p class="note"><em>unofficial.</em> blood is early pre-alpha; everything here will change.</p>
 		<form action="/search" method="get">
 			<input
 				type="search"
 				name="q"
-				placeholder="Search {data.stats.packages} packages — try “http”, “ui”, “jwt”…"
+				placeholder="search {data.stats.packages} packages — try “http”, “ui”, “jwt”…"
 				aria-label="Search packages"
 			/>
 		</form>
