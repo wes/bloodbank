@@ -35,6 +35,44 @@ async function gh(token: string, pathname: string): Promise<unknown> {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+const MAX_BLOOD_FILE = 2 * 1024 * 1024; // skip generated monsters
+
+function countLines(text: string): number {
+	if (!text.length) return 0;
+	return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
+}
+
+/** Count lines across all *.blood files in a repo: one tree call, then raw fetches. */
+async function countBloodLines(
+	token: string,
+	fullName: string,
+	branch: string
+): Promise<{ loc: number; files: number }> {
+	const tree = (await gh(
+		token,
+		`/repos/${fullName}/git/trees/${encodeURIComponent(branch)}?recursive=1`
+	)) as { tree: { path: string; type: string; size?: number }[]; truncated?: boolean };
+	const blobs = tree.tree.filter(
+		(t) => t.type === 'blob' && t.path.endsWith('.blood') && (t.size ?? 0) <= MAX_BLOOD_FILE
+	);
+	let loc = 0;
+	let files = 0;
+	const queue = [...blobs];
+	const worker = async () => {
+		for (let b = queue.shift(); b; b = queue.shift()) {
+			const res = await fetch(
+				`https://raw.githubusercontent.com/${fullName}/${encodeURIComponent(branch)}/${encodeURI(b.path)}`,
+				{ headers: { 'user-agent': 'bloodbank-crawler' } }
+			);
+			if (!res.ok) continue;
+			loc += countLines(await res.text());
+			files++;
+		}
+	};
+	await Promise.all(Array.from({ length: 8 }, worker));
+	return { loc, files };
+}
+
 async function searchHits(token: string): Promise<Hit[]> {
 	const hits: Hit[] = [];
 	for (let page = 1; page <= 10; page++) {
@@ -60,6 +98,11 @@ const upsertRepo = db.prepare(`
 		pushed_at=excluded.pushed_at, fetched_at=excluded.fetched_at
 	RETURNING id
 `);
+
+const getLocState = db.prepare(`SELECT loc, loc_pushed_at FROM repos WHERE id = ?`);
+const setLoc = db.prepare(
+	`UPDATE repos SET loc = ?, blood_files = ?, loc_pushed_at = ? WHERE id = ?`
+);
 
 const upsertPkg = db.prepare(`
 	INSERT INTO packages (repo_id, path, dir, name, doc, summary, caps, test_caps, deps, test_deps, has_ffi, bundled, raw)
@@ -108,6 +151,24 @@ export async function runCrawl(token: string, log: (msg: string) => void = conso
 					fetched_at: new Date().toISOString()
 				}) as { id: number }
 			).id;
+
+			const locState = getLocState.get(repoId) as {
+				loc: number | null;
+				loc_pushed_at: string | null;
+			};
+			if (locState.loc === null || locState.loc_pushed_at !== (meta.pushed_at ?? null)) {
+				try {
+					const { loc, files } = await countBloodLines(
+						token,
+						fullName,
+						meta.default_branch ?? 'main'
+					);
+					setLoc.run(loc, files, meta.pushed_at ?? null, repoId);
+					log(`  loc: ${loc} lines across ${files} .blood files`);
+				} catch (e) {
+					log(`  ! loc ${fullName}: ${(e as Error).message.slice(0, 120)}`);
+				}
+			}
 
 			const bundled = fullName === 'anomalyco/blood' ? 1 : 0;
 			for (const p of paths) {

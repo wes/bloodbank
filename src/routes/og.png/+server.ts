@@ -4,9 +4,11 @@ import type { RequestHandler } from './$types';
 
 export const GET: RequestHandler = () => {
 	const s = stats();
+	const lines =
+		s.bloodLines > 0 ? `, ${s.bloodLines.toLocaleString('en-US')} lines of blood` : '';
 	const png = renderOg('site', {
 		title: 'the blood package index',
-		body: `every package.blood on github — ${s.packages} packages across ${s.repos} community repos, capabilities up front.`,
+		body: `every package.blood on github — ${s.packages} packages across ${s.repos} community repos${lines}, capabilities up front.`,
 		stamps: ['STUPIDLY COMPLETE'],
 		outline: ['unofficial'],
 		footer: 'bloodbank.sh — search · capabilities · install'

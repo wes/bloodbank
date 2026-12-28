@@ -47,6 +47,16 @@ CREATE VIRTUAL TABLE IF NOT EXISTS packages_fts USING fts5(
 );
 `);
 
+// Migrations: lines-of-Blood counts per repo (loc_pushed_at caches which
+// commit state the count reflects, so unchanged repos are not recounted).
+for (const col of ['loc INTEGER', 'blood_files INTEGER', 'loc_pushed_at TEXT']) {
+	try {
+		db.exec(`ALTER TABLE repos ADD COLUMN ${col}`);
+	} catch {
+		/* already added */
+	}
+}
+
 export interface RepoRow {
 	id: number;
 	full_name: string;
@@ -59,6 +69,9 @@ export interface RepoRow {
 	latest_tag: string | null;
 	pushed_at: string | null;
 	fetched_at: string | null;
+	loc: number | null;
+	blood_files: number | null;
+	loc_pushed_at: string | null;
 }
 
 export interface PackageRow {

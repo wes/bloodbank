@@ -42,9 +42,10 @@ export function stats() {
 		.prepare(
 			`SELECT (SELECT count(*) FROM packages WHERE name IS NOT NULL) AS packages,
 			        (SELECT count(DISTINCT repo_id) FROM packages WHERE bundled = 0) AS repos,
-			        (SELECT count(*) FROM packages WHERE bundled = 1) AS bundled`
+			        (SELECT count(*) FROM packages WHERE bundled = 1) AS bundled,
+			        (SELECT coalesce(sum(loc), 0) FROM repos) AS bloodLines`
 		)
-		.get() as { packages: number; repos: number; bundled: number };
+		.get() as { packages: number; repos: number; bundled: number; bloodLines: number };
 }
 
 // One representative package per repo: the root package if there is one,

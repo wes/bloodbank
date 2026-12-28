@@ -54,6 +54,9 @@
 			<span><b>{data.stats.packages}</b> packages</span>
 			<span><b>{data.stats.repos}</b> community repos</span>
 			<span><b>{data.stats.bundled}</b> bundled with the toolchain</span>
+			{#if data.stats.bloodLines > 0}
+				<span><b>{data.stats.bloodLines.toLocaleString('en-US')}</b> lines of blood</span>
+			{/if}
 		</div>
 	</div>
 </div>
