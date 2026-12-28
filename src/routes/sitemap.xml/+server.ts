@@ -15,7 +15,6 @@ export const GET: RequestHandler = () => {
 	const urls = [
 		{ loc: `${BASE}/`, prio: '1.0' },
 		{ loc: `${BASE}/bundled`, prio: '0.8' },
-		{ loc: `${BASE}/playground`, prio: '0.8' },
 		...rows.map((r) => ({
 			loc: `${BASE}/p/${r.owner}/${r.repo}${r.dir ? '/' + r.dir : ''}`,
 			prio: '0.6',

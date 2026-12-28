@@ -9,7 +9,7 @@ export const GET: RequestHandler = () => {
 		body: `every package.blood on github — ${s.packages} packages across ${s.repos} community repos, capabilities up front.`,
 		stamps: ['STUPIDLY COMPLETE'],
 		outline: ['unofficial'],
-		footer: 'bloodbank.sh — search · playground · capabilities'
+		footer: 'bloodbank.sh — search · capabilities · install'
 	});
 	return new Response(new Uint8Array(png), {
 		headers: {

@@ -1,5 +1,6 @@
 import { json } from '@sveltejs/kit';
 import { runBlood, MAX_SOURCE } from '#lib/server/run.ts';
+import { playgroundEnabled } from '#lib/server/flags.ts';
 import type { RequestHandler } from './$types';
 
 // Per-IP sliding-window rate limit.
@@ -21,6 +22,7 @@ function limited(ip: string): boolean {
 }
 
 export const POST: RequestHandler = async ({ request, getClientAddress }) => {
+	if (!playgroundEnabled) return json({ error: 'not found' }, { status: 404 });
 	let body: { code?: string };
 	try {
 		body = await request.json();

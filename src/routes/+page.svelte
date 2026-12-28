@@ -19,7 +19,7 @@
 
 <Seo
 	title="bloodbank — the Blood package index"
-	description="Search {data.stats.packages} packages for the Blood programming language: community libraries, toolchain packages, capability requirements, install commands, and a playground."
+	description="Search {data.stats.packages} packages for the Blood programming language: community libraries, toolchain packages, capability requirements, and install commands."
 	url="https://bloodbank.sh/"
 />
 
@@ -54,7 +54,6 @@
 			<span><b>{data.stats.packages}</b> packages</span>
 			<span><b>{data.stats.repos}</b> community repos</span>
 			<span><b>{data.stats.bundled}</b> bundled with the toolchain</span>
-			<a class="play-link" href="/playground">playground ▸</a>
 		</div>
 	</div>
 </div>
