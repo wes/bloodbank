@@ -132,6 +132,17 @@ export function siblingPackages(owner: string, repo: string, excludeDir: string)
 		.map(toCard);
 }
 
+/** Packages that depend on `name` (bundled-name match) or on this repo (git match). */
+export function dependents(name: string, fullRepoName: string, ownPkgId: number): PackageCard[] {
+	return db
+		.prepare(
+			`${CARD_SELECT} AND p.id != ? AND (p.deps LIKE ? OR p.deps LIKE ?)
+			 ORDER BY p.bundled ASC, r.stars DESC LIMIT 200`
+		)
+		.all(ownPkgId, `%"name":"${name}"%`, `%github:${fullRepoName}%`)
+		.map(toCard);
+}
+
 /** Resolve a bundled dep name (e.g. "ui.doc" → the pkg/ui.doc or base "ui") to a link dir, if indexed. */
 export function bundledDirFor(name: string): string | null {
 	const row = db

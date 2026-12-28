@@ -1,0 +1,6 @@
+Package {
+    name: "play"
+    version: "0.1.0"
+    entry: "play.main"
+    caps: [.Stdio, .Clock, .Random]
+}

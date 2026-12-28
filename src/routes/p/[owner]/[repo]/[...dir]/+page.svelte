@@ -114,6 +114,22 @@
 					</div>
 				{/if}
 			</div>
+			{#if data.usedBy.length > 0}
+				<div class="box">
+					<h4>Used by {data.usedBy.length} package{data.usedBy.length === 1 ? '' : 's'}</h4>
+					<ul class="deps">
+						{#each data.usedBy.slice(0, 10) as d (d.owner + d.repo + d.dir)}
+							<li>
+								<a href="/p/{d.owner}/{d.repo}{d.dir ? '/' + d.dir : ''}">{d.name}</a>
+								<span class="src">{d.bundled ? 'toolchain' : d.owner + '/' + d.repo}</span>
+							</li>
+						{/each}
+						{#if data.usedBy.length > 10}
+							<li><span class="src">…and {data.usedBy.length - 10} more</span></li>
+						{/if}
+					</ul>
+				</div>
+			{/if}
 			<div class="box">
 				<h4>Repository</h4>
 				<div class="row"><span>source</span><b><a href="https://github.com/{p.fullName}{p.dir ? `/tree/${p.defaultBranch}/${p.dir}` : ''}" target="_blank" rel="noreferrer">GitHub ↗</a></b></div>

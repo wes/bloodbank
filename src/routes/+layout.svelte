@@ -23,7 +23,7 @@
 		<nav class="main">
 			<a href="/bundled">Toolchain</a>
 			<a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org ↗</a>
-			<a class="soon" href="/" onclick={(e) => e.preventDefault()}>Playground<small>soon</small></a>
+			<a href="/playground">Playground</a>
 			<a class="soon" href="/" onclick={(e) => e.preventDefault()}>Docs<small>soon</small></a>
 		</nav>
 		<form action="/search" method="get">
