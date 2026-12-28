@@ -9,6 +9,13 @@
 		name="description"
 		content="Search and browse packages for the Blood programming language: community libraries, toolchain packages, capability requirements and install commands."
 	/>
+	<link rel="canonical" href="https://bloodbank.sh/" />
+	<meta property="og:title" content="bloodbank — the Blood package index" />
+	<meta
+		property="og:description"
+		content="Every package.blood on GitHub, indexed — with the capabilities each package asks for."
+	/>
+	<meta property="og:url" content="https://bloodbank.sh/" />
 </svelte:head>
 
 <div class="hero">

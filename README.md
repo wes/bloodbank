@@ -1,5 +1,7 @@
 # 🩸 bloodbank
 
+**Live at [bloodbank.sh](https://bloodbank.sh)**
+
 An unofficial package index for the [Blood programming language](https://blood-lang.org) —
 every `package.blood` on GitHub, indexed and searchable, with the **capabilities** each
 package requests (`caps: [.Fs, .Net, …]`) surfaced front and center.
