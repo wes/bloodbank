@@ -1048,3 +1048,58 @@ code {
 ::-webkit-scrollbar-corner {
 	background: transparent;
 }
+
+/* Star gainers / breaking out */
+.gain-cols {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 56px;
+}
+@media (max-width: 760px) {
+	.gain-cols {
+		grid-template-columns: 1fr;
+		gap: 28px;
+	}
+}
+.gain-note {
+	color: var(--text-faint);
+	font-size: 12px;
+	margin: -8px 0 10px;
+}
+.gain-row {
+	display: flex;
+	align-items: baseline;
+	gap: 12px;
+	padding: 11px 2px;
+	border-bottom: 1px solid var(--rule);
+	text-decoration: none;
+}
+.gain-list .gain-row:last-child {
+	border-bottom: 0;
+}
+.gain-row .g-name {
+	color: var(--text);
+	font-weight: 600;
+	font-size: 13.5px;
+	white-space: nowrap;
+}
+.gain-row:hover .g-name {
+	color: var(--red-hot);
+}
+.gain-row .g-repo {
+	color: var(--text-faint);
+	font-size: 12px;
+	flex: 1 1 auto;
+	min-width: 0;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.gain-row .g-delta {
+	margin-left: auto;
+	color: #5fb36a;
+	font-weight: 700;
+	font-size: 13px;
+	flex-shrink: 0;
+	font-variant-numeric: tabular-nums;
+}

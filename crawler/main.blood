@@ -124,6 +124,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
             }
             mark_mirrors(mut db)?
             rebuild_fts(mut db)?
+            record_star_snaps(mut db, std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns }))?
             let repos_n = db_count(mut db, "SELECT count(*) FROM repos")?
             let pkgs_n = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
             log("done: ${std.text.show(repos_n)} repos, ${std.text.show(pkgs_n)} packages, FTS rebuilt")

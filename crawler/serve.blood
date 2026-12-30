@@ -240,7 +240,9 @@ priv fn route_db(db_path: str, static_dir: str, path: str, query: str, now_ns: i
         let stats = q_stats(mut db)?
         let top = q_top_community(mut db, 12)?
         let recent = q_recently_pushed(mut db, 12)?
-        return resp_html(200, home_page(stats, top, recent))
+        let breaking = q_breaking_out(mut db, 6)?
+        let gainers = q_star_gainers(mut db, 6)?
+        return resp_html(200, home_page(stats, top, recent, breaking, gainers))
     }
     if path == "/search" {
         let q = query_param(query, "q").trim().clone()

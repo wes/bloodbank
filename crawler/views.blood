@@ -116,7 +116,7 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0a0a0a">
-<link rel="stylesheet" href="/assets/site.css?v=4">
+<link rel="stylesheet" href="/assets/site.css?v=5">
 <link rel="alternate" type="application/rss+xml" title="bloodbank — new &amp; updated Blood packages" href="${BASE_URL}/feed.xml">
 <link rel="search" type="application/opensearchdescription+xml" title="bloodbank" href="${BASE_URL}/opensearch.xml">
 <script defer src="https://umami.limehosting.com/script.js" data-website-id="14cd8e95-035b-4e8b-9327-4c7eefbe2e9f"></script>
@@ -199,8 +199,44 @@ pub fn cards_grid(cards: Vec<Card>) -> html.Html {
     html.join(frags, html.Html.raw_trusted("\n"))
 }
 
+/// One list of the gainers section.
+priv fn gain_list(rows: Vec<GainRow>) -> html.Html {
+    let frags: Vec<html.Html> = []
+    for g in rows {
+        let href = pkg_href(g.owner, g.repo, g.dir)
+        frags.push(html"""
+<a class="gain-row" href="${href}"><span class="g-name">${g.repo}</span><span class="g-repo">${g.owner}</span><span class="g-delta">+${fmt_commas(g.delta)}</span></a>
+""")
+    }
+    html.join(frags, html.Html.raw_trusted("\n"))
+}
+
+/// The two-column "breaking out" / "star gainers" band; empty Html when
+/// there is not enough snapshot history yet.
+priv fn gains_band(breaking: Vec<GainRow>, gainers: Vec<GainRow>) -> html.Html {
+    if breaking.len() == 0 && gainers.len() == 0 {
+        return html.Html.raw_trusted("")
+    }
+    let b_col = if breaking.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<div class="gain-col"><h2>Breaking out</h2><p class="gain-note">under 500 stars, gaining fast</p><div class="gain-list">${gain_list(breaking)}</div></div>
+"""
+    }
+    let g_col = if gainers.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<div class="gain-col"><h2>Star gainers</h2><p class="gain-note">stars gained between the last two crawls</p><div class="gain-list">${gain_list(gainers)}</div></div>
+"""
+    }
+    html"""
+<section class="band"><div class="wrap"><div class="gain-cols">
+${b_col}
+${g_col}
+</div></div></section>
+"""
+}
+
 /// Home page.
-pub fn home_page(stats: SiteStats, top: Vec<Card>, recent: Vec<Card>) -> str {
+pub fn home_page(stats: SiteStats, top: Vec<Card>, recent: Vec<Card>, breaking: Vec<GainRow>, gainers: Vec<GainRow>) -> str {
     let ld = "{\"@context\":\"https://schema.org\",\"@type\":\"WebSite\",\"name\":\"bloodbank\",\"url\":\"https://bloodbank.sh/\",\"description\":\"The unofficial package index for the Blood programming language.\",\"potentialAction\":{\"@type\":\"SearchAction\",\"target\":{\"@type\":\"EntryPoint\",\"urlTemplate\":\"https://bloodbank.sh/search?q={q}\"},\"query-input\":\"required name=q\"}}"
     let head_seo = seo_head(
         "bloodbank — the Blood package index",
@@ -234,6 +270,7 @@ ${lines_stat}
 <section class="band"><div class="wrap"><h2>Popular in the community</h2><div class="grid">
 ${cards_grid(top)}
 </div></div></section>
+${gains_band(breaking, gainers)}
 <section class="band"><div class="wrap"><h2>Freshly pushed</h2><div class="grid">
 ${cards_grid(recent)}
 </div></div></section>
