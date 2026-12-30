@@ -1011,3 +1011,15 @@ code {
 	pre.stream.stderr {
 		color: var(--pink);
 	}
+
+/* Star icon (inline SVG; the mono font has no usable star glyph) */
+.star-ico {
+	width: 13px;
+	height: 13px;
+	fill: currentColor;
+	vertical-align: -2px;
+}
+.card .stars .star-ico {
+	width: 12px;
+	height: 12px;
+}

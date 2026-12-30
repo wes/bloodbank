@@ -80,7 +80,7 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")
     let meta_bits: Vec<html.Html> = []
     if !p.bundled {
         meta_bits.push(html"""
-<span>★ <b>${fmt_commas(p.stars)}</b></span>
+<span>${star_ico()} <b>${fmt_commas(p.stars)}</b></span>
 """)
         if p.latest_tag != "" {
             meta_bits.push(html"""

@@ -52,6 +52,14 @@ pub fn docs_href(owner: str, repo: str, dir: str) -> str {
 
 priv const DROP_SVG: str = "<svg viewBox=\"0 0 24 34\" aria-hidden=\"true\"><path d=\"M12 1 C 9.5 8 1.5 17.5 1.5 23.5 a 10.5 10 0 0 0 21 0 C 22.5 17.5 14.5 8 12 1 Z\"/></svg>"
 
+priv const STAR_SVG: str = "<svg class=\"star-ico\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 1.8l3.1 6.5 7.1.9-5.2 4.9 1.3 7-6.3-3.4-6.3 3.4 1.3-7L1.8 9.2l7.1-.9z\"/></svg>"
+
+/// The star icon used next to star counts (IBM Plex Mono has no ★ glyph,
+/// so a text star falls back to a system font and renders tiny).
+pub fn star_ico() -> html.Html {
+    html.Html.raw_trusted(STAR_SVG.clone())
+}
+
 /// JSON string literal (quoted, escaped) for hand-built JSON-LD.
 pub fn jstr(s: str) -> str {
     let out = std.bytes.Bytes.with_capacity(s.len() + 2)
@@ -132,7 +140,7 @@ pub fn card_html(c: Card) -> html.Html {
     let owner_label = if c.bundled { "toolchain" } else { "${c.owner}/${c.repo}" }
     let stars = if c.bundled { html.Html.raw_trusted("") } else {
         html"""
-<span class="stars">★ ${fmt_commas(c.stars)}</span>
+<span class="stars">${star_ico()} ${fmt_commas(c.stars)}</span>
 """
     }
     let summary = if c.summary == "" { "No description yet." } else { c.summary.clone() }
