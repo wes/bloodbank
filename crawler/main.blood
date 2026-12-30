@@ -123,9 +123,10 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
                 done += 1
             }
             mark_mirrors(mut db)?
+            rebuild_fts(mut db)?
             let repos_n = db_count(mut db, "SELECT count(*) FROM repos")?
             let pkgs_n = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
-            log("done: ${std.text.show(repos_n)} repos, ${std.text.show(pkgs_n)} packages (FTS rebuild happens in the web app)")
+            log("done: ${std.text.show(repos_n)} repos, ${std.text.show(pkgs_n)} packages, FTS rebuilt")
         } catch {
             CrawlError.Http { msg } => { log("fatal: $msg"); return 1 }
             CrawlError.Parse { msg } => { log("fatal: $msg"); return 1 }

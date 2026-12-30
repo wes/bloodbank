@@ -223,15 +223,15 @@ pub fn build_packages_json(rows: Vec<ExportRow>, generated: str) -> str {
 
 // ---------- page handlers (one DB open per request) ----------
 
-priv fn handle_page(db_path: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
-    let r = try { route_db(db_path, path, query, now_ns)? }
+priv fn handle_page(db_path: str, static_dir: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
+    let r = try { route_db(db_path, static_dir, path, query, now_ns)? }
     match r {
         .Ok(resp) => resp
         .Err(e) => server_error(err_msg(e))
     }
 }
 
-priv fn route_db(db_path: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { CrawlError } {
+priv fn route_db(db_path: str, static_dir: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { CrawlError } {
     let db = db_open(db_path)?
     defer bsqlite.Database.close(move db)
     let segs = segments(path)
@@ -312,6 +312,57 @@ priv fn route_db(db_path: str, path: str, query: str, now_ns: i64) -> http.Respo
             return not_found()
         }
         return resp_text(build_badge(p), "image/svg+xml", "public, max-age=3600")
+    }
+    if path == "/og.png" {
+        let stats = q_stats(mut db)?
+        let lines = if stats.blood_lines > 0 { ", ${fmt_commas(stats.blood_lines)} lines of blood" } else { "" }
+        let fonts = load_og_fonts(static_dir.clone())?
+        let png = render_og(OgSpec {
+            title: "the blood package index",
+            subtitle: "",
+            body: "every package.blood on github — ${std.text.show(stats.packages)} packages across ${std.text.show(stats.repos)} community repos$lines, capabilities up front.",
+            footer: "bloodbank.sh — search · capabilities · install",
+            stamps: ["STUPIDLY COMPLETE"],
+            outline: ["unofficial"],
+        }, fonts)?
+        let r = http.Response.bytes(200, move png).with_content_type("image/png")
+        return http.Response.with_header(move r, "Cache-Control", "public, max-age=3600")
+    }
+    if segs.len() >= 4 && segs[0] == "og" && segs[1] == "p" {
+        let owner = segs[2].clone()
+        let repo_raw = segs[3].clone()
+        let repo = if segs.len() == 4 && repo_raw.ends_with(".png") { repo_raw[0..repo_raw.len() - 4].clone() } else { repo_raw.clone() }
+        let dir_raw = join_rest(segs, 4)
+        let dir = if dir_raw.ends_with(".png") { dir_raw[0..dir_raw.len() - 4].clone() } else { dir_raw.clone() }
+        let .Some(p) = q_get_package(mut db, owner, repo, dir)? else {
+            return not_found()
+        }
+        let outline: Vec<str> = []
+        if p.caps.len() == 0 {
+            outline.push("pure")
+        }
+        if p.has_ffi {
+            outline.push("ffi")
+        }
+        if p.bundled {
+            outline.push("bundled")
+        } else if p.latest_tag != "" {
+            outline.push(p.latest_tag.clone())
+        }
+        let subtitle = if p.bundled { "ships with the blood toolchain" } else { "${p.owner}/${p.repo}" }
+        let body = if p.summary == "" { p.repo_description.clone() } else { p.summary.clone() }
+        let dirpart = if p.dir == "" { "" } else { "/${p.dir}" }
+        let fonts = load_og_fonts(static_dir.clone())?
+        let png = render_og(OgSpec {
+            title: p.name.clone(),
+            subtitle,
+            body,
+            footer: "bloodbank.sh/p/${p.owner}/${p.repo}$dirpart",
+            stamps: p.caps.clone(),
+            outline,
+        }, fonts)?
+        let r = http.Response.bytes(200, move png).with_content_type("image/png")
+        return http.Response.with_header(move r, "Cache-Control", "public, max-age=3600")
     }
     if path == "/feed.xml" {
         let recent = q_recently_pushed(mut db, 50)?
@@ -400,7 +451,7 @@ priv fn handle_request(req: http.Request, db_path: str, static_dir: str) -> http
     }
 
     let now = std.sys.Clock.wall()
-    handle_page(db_path, path, query, now.ns)
+    handle_page(db_path, static_dir, path, query, now.ns)
 }
 
 /// A request header's value as owned str ("" when absent or non-UTF-8).

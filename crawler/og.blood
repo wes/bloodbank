@@ -1,0 +1,287 @@
+// OG card renderer: the same 1200x630 SVG layout as og.ts, with every
+// <text> converted to glyph paths via text.font, rasterized by pkg/svg,
+// and encoded as PNG by pkg/image.
+namespace crawler
+
+pub struct OgSpec {
+    pub title: str
+    pub subtitle: str
+    pub body: str
+    pub footer: str
+    pub stamps: Vec<str>
+    pub outline: Vec<str>
+}
+
+priv const OG_W: u64 = 1200
+priv const OG_H: u64 = 630
+
+/// Formats a pixel coordinate with 2 decimals for SVG path data.
+priv fn fx(v: f64) -> str {
+    let scaled = std.f64.round_ties_even(v * 100.0)
+    let n = scaled.to_i64()
+    let whole = n / 100
+    let frac = if n < 0 { (-n) % 100 } else { n % 100 }
+    let fs = if frac < 10 { "0${std.text.show(frac)}" } else { std.text.show(frac) }
+    "${std.text.show(whole)}.$fs"
+}
+
+/// Collects glyph outlines as SVG path data, mapping font units to pixels.
+priv struct PathSink {
+    d: std.bytes.Bytes
+    scale: f64
+    dx: f64
+    dy: f64
+}
+
+priv fn PathSink.px(s: PathSink, x: f32) -> str {
+    fx(s.dx + x.to_f64() * s.scale)
+}
+
+priv fn PathSink.py(s: PathSink, y: f32) -> str {
+    fx(s.dy - y.to_f64() * s.scale)
+}
+
+impl text.font.OutlineSink for PathSink {
+    fn move_to(mut sink: Self, x: f32, y: f32) {
+        sink.d.push_str("M${sink.px(x)} ${sink.py(y)}")
+    }
+    fn line_to(mut sink: Self, x: f32, y: f32) {
+        sink.d.push_str("L${sink.px(x)} ${sink.py(y)}")
+    }
+    fn quad_to(mut sink: Self, cx: f32, cy: f32, x: f32, y: f32) {
+        sink.d.push_str("Q${sink.px(cx)} ${sink.py(cy)} ${sink.px(x)} ${sink.py(y)}")
+    }
+    fn cubic_to(mut sink: Self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) {
+        sink.d.push_str("C${sink.px(c1x)} ${sink.py(c1y)} ${sink.px(c2x)} ${sink.py(c2y)} ${sink.px(x)} ${sink.py(y)}")
+    }
+    fn close(mut sink: Self) {
+        sink.d.push_str("Z")
+    }
+}
+
+/// Total advance width of `text` at `size` px (letter_spacing added per glyph).
+priv fn text_width(face: text.font.Face, size: f64, letter_spacing: f64, text: str) -> f64 {
+    let upem = face.metrics().units_per_em.to_f64()
+    let scale = size / upem
+    let w = 0.0
+    for cp in text.chars() {
+        let .Some(gid) = face.glyph_id(cp) else {
+            w += size * 0.55 + letter_spacing
+            continue
+        }
+        w += face.advance_width(gid).to_f64() * scale + letter_spacing
+    }
+    w
+}
+
+/// One text run as a single SVG <path> element.
+priv fn text_path(
+    face: text.font.Face,
+    mut scratch: text.font.Scratch,
+    size: f64,
+    x: f64,
+    y: f64,
+    letter_spacing: f64,
+    text: str,
+    fill: str,
+) -> str {
+    let upem = face.metrics().units_per_em.to_f64()
+    let scale = size / upem
+    let d = std.bytes.Bytes.with_capacity(1024)
+    let pen = x
+    for cp in text.chars() {
+        let .Some(gid) = face.glyph_id(cp) else {
+            pen += size * 0.55 + letter_spacing
+            continue
+        }
+        let sink = PathSink { d: move d, scale, dx: pen, dy: y }
+        face.outline_into(gid, mut scratch, mut sink) catch {
+            e => { let _ = e }
+        }
+        d = move sink.d
+        pen += face.advance_width(gid).to_f64() * scale + letter_spacing
+    }
+    let data = d.to_str() catch { std.Malformed { .. } => "" }
+    if data == "" {
+        return ""
+    }
+    "<path d=\"$data\" fill=\"$fill\"/>"
+}
+
+/// Greedy word wrap for the mono body text (char count works for mono).
+pub fn og_wrap(text: str, max_chars: u64, max_lines: u64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let cur = ""
+    let total_words: u64 = 0
+    let used_words: u64 = 0
+    for w0 in text.split(" ") {
+        let w = w0.trim()
+        if w == "" {
+            continue
+        }
+        total_words += 1
+        if lines.len() >= max_lines {
+            continue
+        }
+        let joined = if cur == "" { w.clone() } else { "$cur $w" }
+        if joined.len() <= max_chars {
+            cur = joined
+            used_words += 1
+        } else {
+            if cur != "" {
+                lines.push(cur.clone())
+            }
+            if w.len() > max_chars {
+                cur = "${w[0..w.floor_char_boundary(max_chars - 1)]}…"
+            } else {
+                cur = w.clone()
+            }
+            used_words += 1
+            if lines.len() == max_lines - 1 && cur != "" {
+                lines.push(cur.clone())
+                cur = ""
+            }
+        }
+    }
+    if cur != "" && lines.len() < max_lines {
+        lines.push(cur.clone())
+    }
+    if total_words > used_words && lines.len() == max_lines {
+        let last = lines[lines.len() - 1].clone()
+        if !last.ends_with("…") {
+            lines[lines.len() - 1] = "$last…"
+        }
+    }
+    lines
+}
+
+priv const OG_DROP: str = "M12 1 C 9.5 8 1.5 17.5 1.5 23.5 a 10.5 10 0 0 0 21 0 C 22.5 17.5 14.5 8 12 1 Z"
+
+/// Loaded font faces for the card.
+pub struct OgFonts {
+    pub anton: Vec<u8>
+    pub mono: Vec<u8>
+    pub mono_semibold: Vec<u8>
+}
+
+pub fn load_og_fonts(static_dir: str) -> OgFonts needs { std.sys.Fs } fails { CrawlError } {
+    let anton = std.sys.Fs.read("$static_dir/og-fonts/Anton-Regular.ttf") catch {
+        std.sys.IoError { .. } => fail CrawlError.Http { msg: "missing Anton-Regular.ttf" }
+    }
+    let mono = std.sys.Fs.read("$static_dir/og-fonts/IBMPlexMono-Regular.ttf") catch {
+        std.sys.IoError { .. } => fail CrawlError.Http { msg: "missing IBMPlexMono-Regular.ttf" }
+    }
+    let mono_semibold = std.sys.Fs.read("$static_dir/og-fonts/IBMPlexMono-SemiBold.ttf") catch {
+        std.sys.IoError { .. } => fail CrawlError.Http { msg: "missing IBMPlexMono-SemiBold.ttf" }
+    }
+    OgFonts { anton: move anton, mono: move mono, mono_semibold: move mono_semibold }
+}
+
+/// Renders the card as a PNG.
+pub fn render_og(spec: OgSpec, fonts: OgFonts) -> Vec<u8> fails { CrawlError } {
+    let anton = text.font.Face.from_bytes(fonts.anton.view_of()) catch {
+        e => fail CrawlError.Parse { msg: "anton: ${text.font.Error.message(e)}" }
+    }
+    let mono = text.font.Face.from_bytes(fonts.mono.view_of()) catch {
+        e => fail CrawlError.Parse { msg: "mono: ${text.font.Error.message(e)}" }
+    }
+    let mono_sb = text.font.Face.from_bytes(fonts.mono_semibold.view_of()) catch {
+        e => fail CrawlError.Parse { msg: "mono-sb: ${text.font.Error.message(e)}" }
+    }
+    let scratch = text.font.Scratch.new()
+
+    let svg_doc = std.bytes.Bytes.with_capacity(65536)
+    svg_doc.push_str("<svg width=\"1200\" height=\"630\" viewBox=\"0 0 1200 630\" xmlns=\"http://www.w3.org/2000/svg\">")
+    svg_doc.push_str("<rect width=\"1200\" height=\"630\" fill=\"#0a0a0a\"/>")
+    svg_doc.push_str("<rect x=\"0\" y=\"0\" width=\"1200\" height=\"6\" fill=\"#dc1f3a\"/>")
+    svg_doc.push_str("<g transform=\"translate(96, 84) scale(2.2)\"><path d=\"$OG_DROP\" fill=\"#dc1f3a\"/></g>")
+    svg_doc.push_str(text_path(anton, mut scratch, 56.0, 166.0, 146.0, 1.0, "BLOODBANK", "#dc1f3a"))
+
+    if spec.subtitle != "" {
+        svg_doc.push_str(text_path(mono, mut scratch, 28.0, 96.0, 235.0, 0.0, spec.subtitle, "#666666"))
+    }
+    let title_size: f64 = if spec.title.len() > 22 { 72.0 } else { 96.0 }
+    let title_y: f64 = if spec.subtitle != "" { 330.0 } else { 320.0 }
+    svg_doc.push_str(text_path(anton, mut scratch, title_size, 92.0, title_y, 1.0, std.text.ascii_upper_str(spec.title), "#fff3ec"))
+
+    if spec.body != "" {
+        let lines = og_wrap(spec.body, 56, 3)
+        let i: u64 = 0
+        for l in lines {
+            svg_doc.push_str(text_path(mono, mut scratch, 26.0, 96.0, 382.0 + (i * 38).to_f64(), 0.0, l, "#999999"))
+            i += 1
+        }
+    }
+
+    // chip row
+    let x: f64 = 96.0
+    let chip_y: f64 = 470.0
+    let stamps_shown: u64 = 0
+    for s in spec.stamps {
+        if stamps_shown >= 6 {
+            break
+        }
+        let tw = text_width(mono_sb, 26.0, 0.0, s)
+        let w = tw + 36.0
+        if x + w > 1104.0 {
+            break
+        }
+        svg_doc.push_str("<rect x=\"${fx(x)}\" y=\"${fx(chip_y)}\" width=\"${fx(w)}\" height=\"46\" fill=\"#dc1f3a\" rx=\"2\"/>")
+        svg_doc.push_str(text_path(mono_sb, mut scratch, 26.0, x + (w - tw) / 2.0, chip_y + 32.0, 0.0, s, "#fff3ec"))
+        x += w + 14.0
+        stamps_shown += 1
+    }
+    let outline_shown: u64 = 0
+    for o in spec.outline {
+        if outline_shown >= 3 {
+            break
+        }
+        let tw = text_width(mono, 26.0, 0.0, o)
+        let w = tw + 36.0
+        if x + w > 1104.0 {
+            break
+        }
+        svg_doc.push_str("<rect x=\"${fx(x + 1.0)}\" y=\"${fx(chip_y + 1.0)}\" width=\"${fx(w - 2.0)}\" height=\"44\" fill=\"none\" stroke=\"#3a3a3a\" stroke-width=\"2\" rx=\"2\"/>")
+        svg_doc.push_str(text_path(mono, mut scratch, 26.0, x + (w - tw) / 2.0, chip_y + 32.0, 0.0, o, "#999999"))
+        x += w + 14.0
+        outline_shown += 1
+    }
+
+    svg_doc.push_str("<line x1=\"96\" y1=\"556\" x2=\"1104\" y2=\"556\" stroke=\"#262626\" stroke-width=\"2\"/>")
+    let footer = if spec.footer == "" { "bloodbank.sh — the unofficial Blood package index" } else { spec.footer.clone() }
+    svg_doc.push_str(text_path(mono, mut scratch, 22.0, 96.0, 596.0, 0.0, footer, "#666666"))
+    svg_doc.push_str("</svg>")
+
+    let svg_bytes = std.bytes.Bytes.into_vec(move svg_doc)
+    let surface = svg.render_with_background(svg_bytes.view_of(), OG_W, OG_H, svg.Rgba8 { r: 10, g: 10, b: 10, a: 255 }) catch {
+        e => fail CrawlError.Parse { msg: "svg render: ${svg.error_message(e)}" }
+    }
+
+    // Straight RGBA8 -> Image16 -> Image -> PNG.
+    let samples: Vec<u16> = []
+    for i in 0..surface.pixels.len() {
+        let v = surface.pixels[i].to_u16()
+        samples.push((v << 8) | v)
+    }
+    let img16 = image.Image16 { width: OG_W.to_u32(), height: OG_H.to_u32(), color: image.ColorType.Rgba, samples: move samples }
+    let img = image.Image16.to_rgba8(img16) catch {
+        e => fail CrawlError.Parse { msg: "to_rgba8: ${std.text.show(e)}" }
+    }
+    image.png_encode(img) catch {
+        e => fail CrawlError.Parse { msg: "png: ${std.text.show(e)}" }
+    }
+}
+
+test "og wrap behaves like the TS version" {
+    let lines = og_wrap("every package.blood on github with capabilities up front", 20, 3)
+    assert lines.len() == 3
+    assert lines[0] == "every package.blood"
+    let one = og_wrap("short text", 56, 3)
+    assert one.len() == 1
+    assert one[0] == "short text"
+}
+
+test "fx formats two decimals" {
+    assert fx(96.0) == "96.00"
+    assert fx(12.3456) == "12.35"
+}
