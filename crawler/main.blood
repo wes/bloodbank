@@ -29,7 +29,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
                 std.Malformed { .. } => continue
             }
             let m = parse_manifest(src)
-            std.sys.Stdio.write_out("${ent.name}\t${std.json.encode<ParsedManifest>(m)}\n") catch {
+            std.sys.Stdio.write_out("${ent.name}\t${std.json.encode<ParsedManifest>(m)}\t${std.json.encode<str>(doc_summary(m.doc))}\n") catch {
                 std.sys.IoError { .. } => return 1
             }
         }
@@ -57,6 +57,83 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
         let _ = res
         return 0
     }
-    log("usage: crawler repo <owner/name> | parsedir <dir> | dbtest <db path>")
+    if args.len() >= 2 && args[0] == "scanfiles" {
+        let listfile = args[1].clone()
+        let list = provide { std.sys.Host } { std.sys.Fs.read_text(listfile)? } catch {
+            std.sys.IoError { .. } => { log("cannot read $listfile"); return 1 }
+            std.Malformed { .. } => { log("bad utf8 in $listfile"); return 1 }
+        }
+        for path in list.lines() {
+            let p = path.trim()
+            if p == "" {
+                continue
+            }
+            let src = provide { std.sys.Host } { std.sys.Fs.read_text(p)? } catch {
+                std.sys.IoError { .. } => continue
+                std.Malformed { .. } => continue
+            }
+            let items = extract_api(src)
+            let out = "$p\t${std.text.show(count_lines(src))}\t${std.json.encode<Vec<ApiItem>>(items)}\n"
+            std.sys.Stdio.write_out(out) catch {
+                std.sys.IoError { .. } => return 1
+            }
+        }
+        return 0
+    }
+    if args.len() >= 2 && args[0] == "crawl" {
+        let db_path = args[1].clone()
+        let limit: u64 = if args.len() >= 3 {
+            std.num.parse_u64(args[2]) catch {
+                std.Malformed { .. } => 0
+                std.Overflow { .. } => 0
+            }
+        } else {
+            0
+        }
+        let cache_root = provide { std.sys.Host } { std.sys.Env.var("BLOODBANK_CACHE") } ?? "/tmp/bloodbank-cache"
+        let res = provide { std.sys.Host } {
+            let db = db_open(db_path)?
+            defer bsqlite.Database.close(move db)
+            ensure_schema(mut db)?
+            log("searching GitHub for package.blood files…")
+            let hits = search_all()?
+            let byrepo: Map<str, Vec<str>> = Map.new()
+            for h in hits {
+                let cur = byrepo.lookup(h.repo) ?? []
+                cur.push(h.path.clone())
+                byrepo.insert(h.repo.clone(), cur)
+            }
+            log("${std.text.show(hits.len())} manifests across ${std.text.show(byrepo.len())} repos")
+            let repos: Vec<str> = []
+            for k in byrepo.keys_view() {
+                repos.push(k.clone())
+            }
+            let done: u64 = 0
+            for full in repos {
+                if limit > 0 && done >= limit {
+                    break
+                }
+                let paths = byrepo.lookup(full) ?? []
+                crawl_repo(mut db, full, paths, cache_root) catch {
+                    CrawlError.Http { msg } => log("! $full: $msg")
+                    CrawlError.Parse { msg } => log("! $full: $msg")
+                    CrawlError.Db { msg } => log("! $full: $msg")
+                }
+                log("✓ $full")
+                done += 1
+            }
+            mark_mirrors(mut db)?
+            let repos_n = db_count(mut db, "SELECT count(*) FROM repos")?
+            let pkgs_n = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
+            log("done: ${std.text.show(repos_n)} repos, ${std.text.show(pkgs_n)} packages (FTS rebuild happens in the web app)")
+        } catch {
+            CrawlError.Http { msg } => { log("fatal: $msg"); return 1 }
+            CrawlError.Parse { msg } => { log("fatal: $msg"); return 1 }
+            CrawlError.Db { msg } => { log("fatal: $msg"); return 1 }
+        }
+        let _ = res
+        return 0
+    }
+    log("usage: crawler crawl <db> [limit] | repo <owner/name> | parsedir <dir> | dbtest <db> | scanfiles <list>")
     1
 }

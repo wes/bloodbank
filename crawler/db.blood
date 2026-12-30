@@ -33,3 +33,204 @@ pub fn db_count(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } 
     let .Some(cell) = rows.cell(0, 0) else { return 0 }
     cell.as_i64() ?? 0
 }
+
+priv fn val_text_or_null(s: str) -> bsqlite.OwnedVal {
+    if s == "" { bsqlite.OwnedVal.Null } else { bsqlite.OwnedVal.text(s) }
+}
+
+/// Runs a statement with params; returns rows (possibly empty).
+pub fn db_query(
+    mut db: bsqlite.Database,
+    sql: str,
+    params: [bsqlite.OwnedVal],
+) -> bsqlite.RowSet needs { std.sys.Fs } fails { CrawlError } {
+    db.returning_params(sql, params) catch {
+        e => fail CrawlError.Db { msg: "$sql: ${std.text.show(e)}" }
+    }
+}
+
+/// Runs a statement with params, ignoring any returned rows.
+pub fn db_run(
+    mut db: bsqlite.Database,
+    sql: str,
+    params: [bsqlite.OwnedVal],
+) needs { std.sys.Fs } fails { CrawlError } {
+    let _ = db.exec_params(sql, params) catch {
+        e => fail CrawlError.Db { msg: "$sql: ${std.text.show(e)}" }
+    }
+}
+
+/// Upserts a repo row, returning its id.
+pub fn upsert_repo(
+    mut db: bsqlite.Database,
+    meta: RepoMeta,
+    latest_tag: str,
+    fetched_at: str,
+) -> i64 needs { std.sys.Fs } fails { CrawlError } {
+    let sql = "INSERT INTO repos (full_name, owner, name, description, stars, license, default_branch, latest_tag, pushed_at, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(full_name) DO UPDATE SET description=excluded.description, stars=excluded.stars, license=excluded.license, default_branch=excluded.default_branch, latest_tag=excluded.latest_tag, pushed_at=excluded.pushed_at, fetched_at=excluded.fetched_at RETURNING id"
+    let rows = db_query(mut db, sql, [
+        bsqlite.OwnedVal.text(meta.full_name),
+        bsqlite.OwnedVal.text(meta.owner),
+        bsqlite.OwnedVal.text(meta.name),
+        val_text_or_null(meta.description),
+        bsqlite.OwnedVal.Int(meta.stars.to_i64()),
+        val_text_or_null(meta.license),
+        val_text_or_null(meta.default_branch),
+        val_text_or_null(latest_tag),
+        val_text_or_null(meta.pushed_at),
+        bsqlite.OwnedVal.text(fetched_at),
+    ])?
+    let .Some(cell) = rows.cell(0, 0) else {
+        fail CrawlError.Db { msg: "upsert_repo returned no id for ${meta.full_name}" }
+    }
+    cell.as_i64() ?? 0
+}
+
+/// Scan bookkeeping for a repo.
+pub struct ScanState {
+    has_loc: bool,
+    loc_pushed_at: str,
+    mirror: bool,
+    scan_version: i64,
+}
+
+pub fn get_scan_state(mut db: bsqlite.Database, repo_id: i64) -> ScanState needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT loc, coalesce(loc_pushed_at, ''), coalesce(mirror, 0), coalesce(scan_version, 0) FROM repos WHERE id = ?", [bsqlite.OwnedVal.Int(repo_id)])?
+    let has_loc = if rows.cell(0, 0) is .Some(c) { !c.is_null() } else { false }
+    let lpa = if rows.cell(0, 1) is .Some(c) { (c.as_str() ?? "").clone() } else { "" }
+    let mirror = if rows.cell(0, 2) is .Some(c) { (c.as_i64() ?? 0) == 1 } else { false }
+    let sv = if rows.cell(0, 3) is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+    ScanState { has_loc, loc_pushed_at: lpa, mirror, scan_version: sv }
+}
+
+pub fn set_loc(
+    mut db: bsqlite.Database,
+    repo_id: i64,
+    loc: u64,
+    files: u64,
+    pushed_at: str,
+    scan_version: i64,
+) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "UPDATE repos SET loc = ?, blood_files = ?, loc_pushed_at = ?, scan_version = ? WHERE id = ?", [
+        bsqlite.OwnedVal.Int(loc.to_i64()),
+        bsqlite.OwnedVal.Int(files.to_i64()),
+        val_text_or_null(pushed_at),
+        bsqlite.OwnedVal.Int(scan_version),
+        bsqlite.OwnedVal.Int(repo_id),
+    ])?
+}
+
+/// Upserts one package row.
+pub fn upsert_pkg(
+    mut db: bsqlite.Database,
+    repo_id: i64,
+    path: str,
+    dir: str,
+    m: ParsedManifest,
+    summary: str,
+    bundled: bool,
+    raw: str,
+) needs { std.sys.Fs } fails { CrawlError } {
+    let sql = "INSERT INTO packages (repo_id, path, dir, name, doc, summary, caps, test_caps, deps, test_deps, has_ffi, bundled, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(repo_id, path) DO UPDATE SET name=excluded.name, doc=excluded.doc, summary=excluded.summary, caps=excluded.caps, test_caps=excluded.test_caps, deps=excluded.deps, test_deps=excluded.test_deps, has_ffi=excluded.has_ffi, bundled=excluded.bundled, raw=excluded.raw"
+    db_run(mut db, sql, [
+        bsqlite.OwnedVal.Int(repo_id),
+        bsqlite.OwnedVal.text(path),
+        bsqlite.OwnedVal.text(dir),
+        val_text_or_null(m.name),
+        bsqlite.OwnedVal.text(m.doc),
+        bsqlite.OwnedVal.text(summary),
+        bsqlite.OwnedVal.text(std.json.encode<Vec<str>>(m.caps)),
+        bsqlite.OwnedVal.text(std.json.encode<Vec<str>>(m.test_caps)),
+        bsqlite.OwnedVal.text(encode_deps(m.deps)),
+        bsqlite.OwnedVal.text(encode_deps(m.test_deps)),
+        bsqlite.OwnedVal.bool(m.has_ffi),
+        bsqlite.OwnedVal.bool(bundled),
+        bsqlite.OwnedVal.text(raw),
+    ])?
+}
+
+/// Deps JSON in the exact shape the web app reads:
+/// [{"name":"x","source":"bundled"}] with "git" only for git sources.
+pub fn encode_deps(deps: Vec<ParsedDep>) -> str {
+    let out = std.bytes.Bytes.with_capacity(64)
+    out.push_byte('[')
+    let first = true
+    for d in deps {
+        if !first {
+            out.push_byte(',')
+        }
+        first = false
+        out.push_str("{\"name\":")
+        std.json.push_str_with(mut out, d.name, std.json.PutStrOptions {})
+        out.push_str(",\"source\":")
+        std.json.push_str_with(mut out, d.source, std.json.PutStrOptions {})
+        if d.source == "git" && d.git != "" {
+            out.push_str(",\"git\":")
+            std.json.push_str_with(mut out, d.git, std.json.PutStrOptions {})
+        }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+    out.to_str() catch { std.Malformed { .. } => "[]" }
+}
+
+pub fn delete_api_for_repo(mut db: bsqlite.Database, repo_id: i64) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "DELETE FROM api_items WHERE package_id IN (SELECT id FROM packages WHERE repo_id = ?)", [bsqlite.OwnedVal.Int(repo_id)])?
+}
+
+pub fn insert_api_item(
+    mut db: bsqlite.Database,
+    package_id: i64,
+    file: str,
+    it: ApiItem,
+) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "INSERT INTO api_items (package_id, file, kind, name, signature, doc) VALUES (?, ?, ?, ?, ?, ?)", [
+        bsqlite.OwnedVal.Int(package_id),
+        bsqlite.OwnedVal.text(file),
+        bsqlite.OwnedVal.text(it.kind),
+        bsqlite.OwnedVal.text(it.name),
+        bsqlite.OwnedVal.text(it.signature),
+        val_text_or_null(it.doc),
+    ])?
+}
+
+/// Package ids and dirs for a repo, for assigning scanned API items.
+pub fn pkg_dirs(mut db: bsqlite.Database, repo_id: i64) -> Vec<(i64, str)> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT id, dir FROM packages WHERE repo_id = ? AND name IS NOT NULL", [bsqlite.OwnedVal.Int(repo_id)])?
+    let out: Vec<(i64, str)> = []
+    for i in 0..rows.len() {
+        let id = if rows.cell(i, 0) is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+        let dir = if rows.cell(i, 1) is .Some(c) { (c.as_str() ?? "").clone() } else { "" }
+        out.push((id, dir))
+    }
+    out
+}
+
+/// Marks toolchain mirrors: a non-canonical repo whose packages share >= 10
+/// names with bundled packages is a copy, not an ecosystem entry.
+pub fn mark_mirrors(mut db: bsqlite.Database) needs { std.sys.Fs } fails { CrawlError } {
+    let bundled: Set<str> = Set.new()
+    let brows = db_query(mut db, "SELECT DISTINCT name FROM packages WHERE bundled = 1 AND name IS NOT NULL", [])?
+    for i in 0..brows.len() {
+        if brows.cell(i, 0) is .Some(c) {
+            let _ = bundled.insert((c.as_str() ?? "").clone())
+        }
+    }
+    let counts: Map<i64, u64> = Map.new()
+    let prows = db_query(mut db, "SELECT p.repo_id, p.name FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.full_name <> 'anomalyco/blood'", [])?
+    for i in 0..prows.len() {
+        let rid = if prows.cell(i, 0) is .Some(c) { c.as_i64() ?? 0 } else { 0 }
+        let nm = if prows.cell(i, 1) is .Some(c) { (c.as_str() ?? "").clone() } else { "" }
+        if bundled.contains(nm) {
+            let cur = counts.lookup(rid) ?? 0
+            counts.insert(rid, cur + 1)
+        }
+    }
+    db_run(mut db, "UPDATE repos SET mirror = 0 WHERE full_name <> 'anomalyco/blood'", [])?
+    for rid in counts.keys_view() {
+        let n = counts.lookup(rid) ?? 0
+        if n >= 10 {
+            db_run(mut db, "UPDATE repos SET mirror = 1 WHERE id = ?", [bsqlite.OwnedVal.Int(rid)])?
+        }
+    }
+}

@@ -231,6 +231,110 @@ pub fn parse_manifest(src: str) -> ParsedManifest {
     }
 }
 
+priv fn is_sentence_end(b: u8) -> bool {
+    b == '.' || b == '!' || b == '?'
+}
+
+/// Removes every sentence containing `needle` (ASCII case-insensitive).
+priv fn strip_sentences(text: str, needle: str) -> str {
+    let hay = std.text.ascii_lower_str(text)
+    let pin = std.text.ascii_lower_str(needle)
+    let out = text.clone()
+    while true {
+        let hay2 = std.text.ascii_lower_str(out)
+        let idx = hay2.find(pin) catch { NotFound { .. } => break }
+        // back to just after the previous sentence end or newline
+        let start = idx
+        while start > 0 {
+            let b = out.byte(start - 1)
+            if is_sentence_end(b) || b == '\n' {
+                break
+            }
+            start -= 1
+        }
+        // forward to the end of this sentence (inclusive), then trailing spaces
+        let stop = idx
+        while stop < out.len() && !is_sentence_end(out.byte(stop)) {
+            stop += 1
+        }
+        if stop < out.len() {
+            stop += 1
+        }
+        while stop < out.len() && (out.byte(stop) == ' ' || out.byte(stop) == '\t') {
+            stop += 1
+        }
+        out = "${out[0..start]}${out[stop..out.len()]}"
+    }
+    let _ = hay
+    out
+}
+
+/// Replaces every occurrence of `what` in `s` with `with`.
+priv fn replace_all(s: str, what: str, with: str) -> str {
+    s.replace(what, with)
+}
+
+/// First-sentence-ish summary of a doc comment, pre-alpha boilerplate stripped.
+/// Port of docSummary in src/lib/manifest.ts.
+pub fn doc_summary(doc: str) -> str {
+    let text = strip_sentences(doc, "EARLY PRE-ALPHA")
+    text = strip_sentences(text, "UNAUDITED")
+    for phrase in [
+        "Do not use them in production.",
+        "Do not use it in production.",
+        "Do not use in production.",
+        "Their APIs will change.",
+        "Its APIs will change.",
+        "The APIs will change.",
+        "APIs will change.",
+        "API will change.",
+    ] {
+        text = replace_all(text, " $phrase ", " ")
+        text = replace_all(text, " $phrase", " ")
+        text = replace_all(text, "$phrase ", " ")
+        text = replace_all(text, phrase, " ")
+    }
+    text = replace_all(text, "`", "").trim().clone()
+
+    // first paragraph: cut at the first blank-ish line, join the rest with spaces
+    let para = std.bytes.Bytes.with_capacity(text.len())
+    let blank = false
+    let wrote = false
+    for line in text.lines() {
+        let t = line.trim()
+        if t == "" {
+            if wrote {
+                blank = true
+            }
+            continue
+        }
+        if blank {
+            break
+        }
+        if wrote {
+            para.push_byte(' ')
+        }
+        para.push_str(t)
+        wrote = true
+    }
+    let first = para.to_str() catch { std.Malformed { .. } => "" }
+    if first.len() > 220 {
+        let cutb = first.floor_char_boundary(217)
+        return "${first[0..cutb]}…"
+    }
+    first.clone()
+}
+
+test "doc_summary strips boilerplate sentences" {
+    let doc = "This package is EARLY PRE-ALPHA software. A fast JSON parser.\nIts APIs will change. Do not use it in production."
+    assert doc_summary(doc) == "A fast JSON parser."
+}
+
+test "doc_summary takes first paragraph and strips backticks" {
+    let doc = "Parses `toml` files quickly.\n\nSecond paragraph that is ignored."
+    assert doc_summary(doc) == "Parses toml files quickly."
+}
+
 test "parses a simple manifest" {
     let src = "/// A tiny package.\n/// Second line.\nPackage {\n    name: \"demo\"\n    caps: [.Stdio, .Clock]\n    deps: [Dep { name: \"http\", source: .Blood, caps: [.Net] }]\n}\n"
     let m = parse_manifest(src)

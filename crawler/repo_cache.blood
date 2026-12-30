@@ -1,0 +1,88 @@
+// Local clone cache: one shallow clone per repo, reused across crawls
+// (same approach as anomalyco/blood-watch's blob cache — no deletions needed).
+namespace crawler
+
+priv const GIT_SEC_NS: u64 = 1_000_000_000
+
+priv fn run_git(args: Vec<str>, timeout_secs: u64) needs { std.sys.Process } fails { CrawlError } {
+    let cmd = std.sys.command("git")
+    for a in args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.timeout(mut cmd, timeout_secs * GIT_SEC_NS)
+    let _ = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail CrawlError.Http { msg: "git: io error" }
+        std.sys.Nonzero { .. } => fail CrawlError.Http { msg: "git exited nonzero" }
+    }
+}
+
+/// Ensures a shallow clone of `full_name` at `branch` exists under `cache_root`;
+/// returns the clone directory.
+pub fn clone_or_update(cache_root: str, full_name: str, branch: str) -> str needs { std.sys.Process, std.sys.Fs } fails { CrawlError } {
+    let safe = full_name.replace("/", "__")
+    let dir = "$cache_root/$safe"
+    let have = std.sys.Fs.exists("$dir/.git") catch { std.sys.IoError { .. } => false }
+    if have {
+        run_git(["-C", dir.clone(), "fetch", "--quiet", "--depth", "1", "origin", branch.clone()], 300)?
+        run_git(["-C", dir.clone(), "reset", "--hard", "--quiet", "FETCH_HEAD"], 120)?
+    } else {
+        std.sys.Fs.make_dir_all(cache_root) catch {
+            std.sys.IoError { .. } => fail CrawlError.Http { msg: "mkdir $cache_root" }
+        }
+        run_git([
+            "clone", "--quiet", "--depth", "1", "--single-branch", "--branch", branch.clone(),
+            "https://github.com/$full_name", dir.clone(),
+        ], 600)?
+    }
+    dir
+}
+
+/// All *.blood files under `root` (relative paths), skipping .git.
+pub fn walk_blood(root: str) -> Vec<str> needs { std.sys.Fs } fails { CrawlError } {
+    let out: Vec<str> = []
+    let dirs: Vec<str> = [""]
+    while dirs.len() > 0 {
+        let rel = dirs.pop() catch { NotFound { .. } => break }
+        let abs = if rel == "" { root.clone() } else { "$root/$rel" }
+        let entries = std.sys.Fs.list(abs) catch { std.sys.IoError { .. } => continue }
+        for ent in entries {
+            let name = ent.name
+            if name == ".git" {
+                continue
+            }
+            let childrel = if rel == "" { name.clone() } else { "$rel/$name" }
+            if ent.kind is .Dir {
+                dirs.push(childrel)
+            } else if name.ends_with(".blood") {
+                out.push(childrel)
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv const MAX_FILE: u64 = 2 * 1024 * 1024
+
+/// Scan one cloned repo: line count, file count, per-file API items.
+pub fn scan_repo_dir(root: str) -> (u64, u64, Vec<(str, Vec<ApiItem>)>) needs { std.sys.Fs } fails { CrawlError } {
+    let loc: u64 = 0
+    let files: u64 = 0
+    let apis: Vec<(str, Vec<ApiItem>)> = []
+    for rel in walk_blood(root)? {
+        let src = std.sys.Fs.read_text("$root/$rel") catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
+        if src.len() > MAX_FILE {
+            continue
+        }
+        loc += count_lines(src)
+        files += 1
+        let items = extract_api(src)
+        if items.len() > 0 {
+            apis.push((rel.clone(), items))
+        }
+    }
+    (loc, files, apis)
+}

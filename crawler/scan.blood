@@ -1,0 +1,218 @@
+// Source scanning: line counts and public-API extraction for *.blood files.
+// Ported from src/lib/server/crawl.ts (extractApi / trimBody / countLines).
+namespace crawler
+
+/// One extracted public declaration.
+@derive(std.Json)
+pub struct ApiItem {
+    kind: str,
+    name: str,
+    signature: str,
+    doc: str,
+}
+
+pub fn count_lines(text: str) -> u64 {
+    if text.len() == 0 {
+        return 0
+    }
+    let n: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            n += 1
+        }
+    }
+    if text.ends_with("\n") { n } else { n + 1 }
+}
+
+priv fn is_ident(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Cuts a declaration at its body brace, keeping `needs { … }` / `fails { … }`.
+/// Returns the trimmed text and whether a body brace was seen.
+priv fn trim_body(sig: str) -> (str, bool) {
+    let i: u64 = 0
+    while i < sig.len() {
+        if sig.byte(i) == '{' {
+            let before = sig[0..i].trim()
+            if before.ends_with("needs") || before.ends_with("fails") {
+                let depth: u64 = 1
+                let j = i + 1
+                while j < sig.len() && depth > 0 {
+                    let c = sig.byte(j)
+                    if c == '{' {
+                        depth += 1
+                    } else if c == '}' {
+                        depth -= 1
+                    }
+                    j += 1
+                }
+                if depth > 0 {
+                    return (sig.trim().clone(), false) // clause continues next line
+                }
+                i = j
+                continue
+            }
+            return (sig[0..i].trim().clone(), true)
+        }
+        i += 1
+    }
+    (sig.trim().clone(), false)
+}
+
+/// Collapses runs of whitespace to single spaces.
+priv fn squash_ws(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let in_ws = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_space(b) {
+            in_ws = true
+        } else {
+            if in_ws && out.len() > 0 {
+                out.push_byte(' ')
+            }
+            in_ws = false
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.trim().clone() }
+}
+
+priv fn is_space(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+/// The declaration kinds we document.
+priv fn decl_kind(t: str) -> Option<str> {
+    for k in ["fn", "struct", "enum", "trait", "type", "const", "union"] {
+        if t.starts_with(k) {
+            let after = k.len()
+            if after < t.len() && !is_ident(t.byte(after)) {
+                return .Some(k.clone())
+            }
+        }
+    }
+    .None
+}
+
+/// First identifier (letters, digits, _, and `.` for method names) at start of `t`.
+priv fn lead_name(t: str) -> str {
+    let i: u64 = 0
+    while i < t.len() {
+        let b = t.byte(i)
+        if is_ident(b) || b == '.' {
+            i += 1
+        } else {
+            break
+        }
+    }
+    t[0..i].clone()
+}
+
+/// Pulls public API declarations (+ their /// docs) out of a Blood source file.
+pub fn extract_api(text: str) -> Vec<ApiItem> {
+    let items: Vec<ApiItem> = []
+    let doc_buf = std.bytes.Bytes.new()
+    let doc_seen = false
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() && items.len() < 500 {
+        let line = lines[i]
+        let t = line.trim()
+        if t.starts_with("///") {
+            let rest = t[3..t.len()]
+            if rest.starts_with(" ") {
+                rest = rest[1..rest.len()]
+            }
+            if doc_seen {
+                doc_buf.push_byte('\n')
+            }
+            doc_buf.push_str(rest)
+            doc_seen = true
+            i += 1
+            continue
+        }
+        if t.starts_with("pub ") {
+            let after_pub = t[4..t.len()].trim()
+            if decl_kind(after_pub) is .Some(kind) {
+                let name_part = after_pub[kind.len()..after_pub.len()].trim()
+                let name = lead_name(name_part)
+                if name.len() > 0 {
+                    // Signature: this line, continued while it hasn't opened a body.
+                    let sig = t.clone()
+                    let j = i
+                    let cut = trim_body(sig)
+                    while !cut.1 && !sig.trim().ends_with(";") && j + 1 < lines.len() && j - i < 8 {
+                        let nxt = lines[j + 1].trim()
+                        if nxt == "" {
+                            break
+                        }
+                        j += 1
+                        sig = "$sig $nxt"
+                        cut = trim_body(sig)
+                    }
+                    let clean = squash_ws(cut.0)
+                    if clean.ends_with(";") {
+                        clean = clean[0..clean.len() - 1].trim().clone()
+                    }
+                    let doc = doc_buf.to_str() catch { std.Malformed { .. } => "" }
+                    items.push(ApiItem {
+                        kind: kind.clone(),
+                        name,
+                        signature: head_chars(clean, 400),
+                        doc: head_chars(doc.trim().clone(), 4000),
+                    })
+                    doc_buf = std.bytes.Bytes.new()
+                    doc_seen = false
+                    i = j + 1
+                    continue
+                }
+            }
+        }
+        doc_buf = std.bytes.Bytes.new()
+        doc_seen = false
+        i += 1
+    }
+    items
+}
+
+/// First `max` bytes of `s`, cut at a character boundary.
+priv fn head_chars(s: str, max: u64) -> str {
+    if s.len() <= max {
+        return s.clone()
+    }
+    s[0..s.floor_char_boundary(max)].clone()
+}
+
+test "extracts fn with needs and fails kept" {
+    let src = "/// Reads stdin.\npub fn read_it() -> str needs { std.sys.Stdio } fails { std.sys.IoError } {\n    x\n}\n"
+    let items = extract_api(src)
+    assert items.len() == 1
+    assert items[0].kind == "fn"
+    assert items[0].name == "read_it"
+    assert items[0].signature == "pub fn read_it() -> str needs { std.sys.Stdio } fails { std.sys.IoError }"
+    assert items[0].doc == "Reads stdin."
+}
+
+test "multi-line signature joins and stops at body" {
+    let src = "pub fn long(\n    a: u64,\n    b: u64,\n) -> u64 {\n    a + b\n}\n"
+    let items = extract_api(src)
+    assert items.len() == 1
+    assert items[0].signature == "pub fn long( a: u64, b: u64, ) -> u64"
+}
+
+test "blank line clears pending doc and private items skipped" {
+    let src = "/// Orphan doc.\n\npub struct S { x: u64 }\npriv fn hidden() {}\npub const N: u64 = 3\n"
+    let items = extract_api(src)
+    assert items.len() == 2
+    assert items[0].kind == "struct" && items[0].doc == ""
+    assert items[1].kind == "const" && items[1].name == "N"
+    assert items[1].signature == "pub const N: u64 = 3"
+}
+
+test "count_lines handles trailing newline" {
+    assert count_lines("") == 0
+    assert count_lines("a\nb\n") == 2
+    assert count_lines("a\nb") == 2
+}

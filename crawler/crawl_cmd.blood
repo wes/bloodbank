@@ -1,0 +1,150 @@
+// Full-crawl orchestration: search GitHub, upsert repos and packages,
+// scan sources, mark mirrors. FTS is rebuilt by the web app afterwards.
+namespace crawler
+
+priv const CRAWL_SEC_NS: u64 = 1_000_000_000
+
+/// Current scan logic version; bump to force a full rescan.
+pub const SCAN_VERSION: i64 = 4
+
+priv fn csleep(secs: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.Duration { ns: (secs * CRAWL_SEC_NS).to_i64() })
+}
+
+priv fn now_iso() -> str needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    std.time.format_rfc3339(std.time.Timestamp { ns: ts.ns })
+}
+
+/// All code-search hits for package.blood, paged.
+pub fn search_all() -> Vec<SearchHit> needs { std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { CrawlError } {
+    let hits: Vec<SearchHit> = []
+    for page in 1..=10 {
+        let batch = search_page(page)?
+        let n = batch.len()
+        for h in batch {
+            hits.push(h.clone())
+        }
+        std.sys.Stdio.eprintln("[crawler] search page ${std.text.show(page)}: ${std.text.show(n)} hits")
+        if n < 100 {
+            break
+        }
+        csleep(7) // code search: ~10 requests/min
+    }
+    hits
+}
+
+/// Crawls one repo: metadata, manifests, source scan, API items.
+pub fn crawl_repo(
+    mut db: bsqlite.Database,
+    full: str,
+    paths: Vec<str>,
+    cache_root: str,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { CrawlError } {
+    let meta = fetch_repo(full)?
+    if meta.fork {
+        return
+    }
+    let tag = fetch_latest_tag(full) catch {
+        CrawlError.Http { .. } => ""
+        CrawlError.Parse { .. } => ""
+        CrawlError.Db { .. } => ""
+    }
+    let repo_id = upsert_repo(mut db, meta, tag, now_iso())?
+
+    let state = get_scan_state(mut db, repo_id)?
+    let needs_scan = !state.mirror
+        && (!state.has_loc || state.loc_pushed_at != meta.pushed_at || state.scan_version != SCAN_VERSION)
+    let scanned: Option<(u64, u64, Vec<(str, Vec<ApiItem>)>)> = .None
+    if needs_scan {
+        let branch = if meta.default_branch == "" { "main" } else { meta.default_branch }
+        let got = try {
+            let dir = clone_or_update(cache_root, full, branch)?
+            scan_repo_dir(dir)?
+        }
+        match got {
+            .Ok(res) => {
+                set_loc(mut db, repo_id, res.0, res.1, meta.pushed_at, SCAN_VERSION)?
+                std.sys.Stdio.eprintln("[crawler]   loc: ${std.text.show(res.0)} lines across ${std.text.show(res.1)} files")
+                scanned = .Some(res)
+            }
+            .Err(e) => {
+                let msg = match e {
+                    CrawlError.Http { msg } => msg
+                    CrawlError.Parse { msg } => msg
+                    CrawlError.Db { msg } => msg
+                }
+                std.sys.Stdio.eprintln("[crawler]   ! scan $full: $msg")
+            }
+        }
+    }
+
+    let bundled = full == "anomalyco/blood"
+    for p in paths {
+        let raw = fetch_file(full, p) catch {
+            CrawlError.Http { msg } => {
+                std.sys.Stdio.eprintln("[crawler]   ! $full/$p: $msg")
+                continue
+            }
+            CrawlError.Parse { msg } => {
+                std.sys.Stdio.eprintln("[crawler]   ! $full/$p: $msg")
+                continue
+            }
+            CrawlError.Db { msg } => {
+                std.sys.Stdio.eprintln("[crawler]   ! $full/$p: $msg")
+                continue
+            }
+        }
+        let m = parse_manifest(raw)
+        let dir = manifest_dir(p)
+        let sum = doc_summary(m.doc)
+        let summary = if sum == "" { meta.description.clone() } else { sum }
+        upsert_pkg(mut db, repo_id, p, dir, m, summary, bundled, raw)?
+    }
+
+    if scanned is .Some(res) {
+        if res.2.len() > 0 {
+            delete_api_for_repo(mut db, repo_id)?
+            let pkgs = pkg_dirs(mut db, repo_id)?
+            pkgs.sort_by(|a: (i64, str), b: (i64, str)| -> std.Ordering {
+                std.Ord.cmp(b.1.len(), a.1.len())
+            })
+            let stored: u64 = 0
+            for fa in res.2 {
+                let owner_id: i64 = -1
+                for pkg in pkgs {
+                    if pkg.1 == "" || fa.0.starts_with("${pkg.1}/") {
+                        owner_id = pkg.0
+                        break
+                    }
+                }
+                if owner_id < 0 {
+                    continue
+                }
+                for it in fa.1 {
+                    insert_api_item(mut db, owner_id, fa.0, it)?
+                    stored += 1
+                }
+            }
+            if stored > 0 {
+                std.sys.Stdio.eprintln("[crawler]   api: ${std.text.show(stored)} public items")
+            }
+        }
+    }
+}
+
+/// Strips the trailing /package.blood (or bare package.blood) from a hit path.
+pub fn manifest_dir(p: str) -> str {
+    if p == "package.blood" {
+        return ""
+    }
+    if p.ends_with("/package.blood") {
+        return p[0..p.len() - 14].clone()
+    }
+    p.clone()
+}
+
+test "manifest_dir strips suffix" {
+    assert manifest_dir("package.blood") == ""
+    assert manifest_dir("pkg/http/package.blood") == "pkg/http"
+}
