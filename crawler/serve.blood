@@ -1,76 +1,457 @@
-// Phase-2 seed: a Blood HTTP server reading the bloodbank database.
-// Minimal proof of the serving stack (pkg/http + bsqlite); the real site
-// routes and pkg/html templating come next.
+// The bloodbank web server: every route of the site, in Blood.
 namespace crawler
 
-priv fn page_html(db_path: str) -> str needs { std.sys.Fs } {
-    let body = std.bytes.Bytes.with_capacity(1024)
-    body.push_str("<!doctype html><html><head><title>bloodbank (blood)</title></head><body style=\"background:#0a0a0a;color:#fff3ec;font-family:monospace\">")
-    body.push_str("<h1 style=\"color:#dc1f3a\">\u{1FA78} bloodbank</h1>")
-    let stats = try {
-        let db = db_open(db_path)?
-        defer bsqlite.Database.close(move db)
-        let repos = db_count(mut db, "SELECT count(*) FROM repos WHERE coalesce(mirror,0) = 0")?
-        let pkgs = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
-        let loc = db_count(mut db, "SELECT coalesce(sum(loc),0) FROM repos WHERE coalesce(mirror,0) = 0")?
-        (repos, pkgs, loc)
-    }
-    match stats {
-        .Ok(s) => {
-            body.push_str("<p><b>")
-            body.push_str(std.text.show(s.1))
-            body.push_str("</b> packages · <b>")
-            body.push_str(std.text.show(s.0))
-            body.push_str("</b> repos · <b>")
-            body.push_str(std.text.show(s.2))
-            body.push_str("</b> lines of blood</p>")
-        }
-        .Err(e) => {
-            let msg = match e {
-                CrawlError.Http { msg } => msg
-                CrawlError.Parse { msg } => msg
-                CrawlError.Db { msg } => msg
-            }
-            body.push_str("<p>db error: ")
-            body.push_str(msg)
-            body.push_str("</p>")
-        }
-    }
-    body.push_str("<p>served by blood \u{00b7} this page is a phase-2 proof</p></body></html>")
-    body.to_str() catch { std.Malformed { .. } => "<h1>bloodbank</h1>" }
+priv const CANONICAL_HOST: str = "bloodbank.sh"
+
+priv fn is_alias_host(h: str) -> bool {
+    let host = std.text.ascii_lower_str(h)
+    host == "www.bloodbank.sh" || host == "bloodbank.joedesigns.com"
 }
 
-priv layer Site(db_path: str): http.App needs { std.sys.Fs } {
+priv fn resp_html(status: u16, body: str) -> http.Response {
+    let out = std.bytes.of_str(body)
+    http.Response.bytes(status, move out)
+        .with_content_type("text/html; charset=utf-8")
+}
+
+priv fn resp_text(body: str, ctype: str, cache: str) -> http.Response {
+    let out = std.bytes.of_str(body)
+    let r = http.Response.bytes(200, move out).with_content_type(ctype)
+    if cache == "" { r } else { http.Response.with_header(move r, "Cache-Control", cache) }
+}
+
+priv fn not_found() -> http.Response {
+    resp_html(404, error_page(404, ""))
+}
+
+priv fn server_error(msg: str) -> http.Response needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[serve] 500: $msg")
+    resp_html(500, error_page(500, ""))
+}
+
+priv fn err_msg(e: CrawlError) -> str {
+    match e {
+        CrawlError.Http { msg } => msg.clone()
+        CrawlError.Parse { msg } => msg.clone()
+        CrawlError.Db { msg } => msg.clone()
+    }
+}
+
+/// Splits a decoded path into segments ("/p/a/b" -> ["p","a","b"]).
+priv fn segments(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for seg in path.split("/") {
+        if seg != "" {
+            out.push(seg.clone())
+        }
+    }
+    out
+}
+
+/// Joins segments[from..] with '/'.
+priv fn join_rest(segs: Vec<str>, from: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(32)
+    for i in from..segs.len() {
+        if out.len() > 0 {
+            out.push_str("/")
+        }
+        out.push_str(segs[i])
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Percent-decodes, mapping '+' to space (query component rules).
+priv fn decode_query_component(raw: str) -> str {
+    let plus = raw.replace("+", " ")
+    let out = std.text.with_capacity(plus.len())
+    std.enc.push_percent_decode(mut out, plus) catch {
+        std.Malformed { .. } => return plus
+    }
+    out
+}
+
+/// Value of ?name=... in a query string (no leading '?'), decoded.
+priv fn query_param(query: str, name: str) -> str {
+    for pair in query.split("&") {
+        let eq = pair.find("=") catch { std.NotFound { .. } => continue }
+        if pair[0..eq] == name {
+            return decode_query_component(pair[eq + 1..pair.len()].clone())
+        }
+    }
+    ""
+}
+
+priv fn percent_decode_path(raw: str) -> Option<str> {
+    let out = std.text.with_capacity(raw.len())
+    std.enc.push_percent_decode(mut out, raw) catch {
+        std.Malformed { .. } => return .None
+    }
+    if std.bytes.count_byte(out, 0) > 0 {
+        return .None
+    }
+    .Some(out)
+}
+
+// ---------- aux document builders ----------
+
+priv fn xml_esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+pub fn build_badge(p: PkgDetail) -> str {
+    let label = "blood pkg"
+    let value = if p.bundled {
+        "bundled"
+    } else if p.latest_tag == "" {
+        "indexed"
+    } else {
+        p.latest_tag.clone()
+    }
+    // Verdana 11px approximation, same trick shields.io uses: 6.3px/char + 12.
+    let lw = (label.len() * 63 + 5) / 10 + 12
+    let vw = (value.len() * 63 + 5) / 10 + 12
+    let w = lw + vw
+    let el = xml_esc(label)
+    let ev = xml_esc(value)
+    let sw = std.text.show(w)
+    let slw = std.text.show(lw)
+    let svw = std.text.show(vw)
+    let lx = std.text.show(lw / 2)
+    let vx = std.text.show(lw + vw / 2)
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$sw\" height=\"20\" role=\"img\" aria-label=\"$el: $ev\">\n<title>$el: $ev</title>\n<clipPath id=\"r\"><rect width=\"$sw\" height=\"20\" rx=\"3\" fill=\"#fff\"/></clipPath>\n<g clip-path=\"url(#r)\">\n<rect width=\"$slw\" height=\"20\" fill=\"#1a1a1a\"/>\n<rect x=\"$slw\" width=\"$svw\" height=\"20\" fill=\"#dc1f3a\"/>\n</g>\n<g fill=\"#fff\" text-anchor=\"middle\" font-family=\"Verdana,Geneva,DejaVu Sans,sans-serif\" font-size=\"11\">\n<text x=\"$lx\" y=\"14\" fill=\"#fff3ec\">$el</text>\n<text x=\"$vx\" y=\"14\" font-weight=\"bold\">$ev</text>\n</g>\n</svg>"
+}
+
+pub fn build_feed(recent: Vec<Card>) -> str {
+    let items = std.bytes.Bytes.with_capacity(4096)
+    for p in recent {
+        let url = "$BASE_URL${pkg_href(p.owner, p.repo, p.dir)}"
+        let tagpart = if p.latest_tag == "" { "" } else { " ${xml_esc(p.latest_tag)}" }
+        let date_tag = if p.pushed_at == "" { "" } else {
+            let ts = std.time.parse_rfc3339(p.pushed_at) catch { e => { let _ = e; std.time.Timestamp { ns: 0 } } }
+            if ts.ns == 0 { "" } else { "<pubDate>${http.format_date(ts)}</pubDate>" }
+        }
+        let caps_list = if p.caps.len() == 0 { "none (pure)" } else {
+            let b = std.bytes.Bytes.with_capacity(32)
+            for c in p.caps {
+                if b.len() > 0 {
+                    b.push_str(", ")
+                }
+                b.push_str(c)
+            }
+            b.to_str() catch { std.Malformed { .. } => "" }
+        }
+        let desc = if p.summary == "" { "A package for the Blood programming language. Capabilities: $caps_list." } else { p.summary.clone() }
+        items.push_str("  <item>\n    <title>${xml_esc(p.name)}$tagpart — ${xml_esc(p.owner)}/${xml_esc(p.repo)}</title>\n    <link>$url</link>\n    <guid isPermaLink=\"true\">$url</guid>\n    $date_tag\n    <description>${xml_esc(desc)}</description>\n  </item>\n")
+    }
+    let items_str = items.to_str() catch { std.Malformed { .. } => "" }
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" xmlns:atom=\"http://www.w3.org/2005/Atom\">\n<channel>\n  <title>bloodbank — new &amp; updated Blood packages</title>\n  <link>$BASE_URL/</link>\n  <atom:link href=\"$BASE_URL/feed.xml\" rel=\"self\" type=\"application/rss+xml\"/>\n  <description>Recently pushed packages for the Blood programming language, from the bloodbank index.</description>\n  <language>en</language>\n$items_str</channel>\n</rss>\n"
+}
+
+pub fn build_sitemap(rows: Vec<MapRow>) -> str {
+    let out = std.bytes.Bytes.with_capacity(16384)
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+    out.push_str("  <url><loc>$BASE_URL/</loc><priority>1.0</priority></url>\n")
+    out.push_str("  <url><loc>$BASE_URL/bundled</loc><priority>0.8</priority></url>\n")
+    out.push_str("  <url><loc>$BASE_URL/docs</loc><priority>0.8</priority></url>\n")
+    for r in rows {
+        let tail = if r.dir == "" { "${r.owner}/${r.repo}" } else { "${r.owner}/${r.repo}/${r.dir}" }
+        let lastmod = if r.pushed_at.len() >= 10 { "<lastmod>${r.pushed_at[0..10]}</lastmod>" } else { "" }
+        out.push_str("  <url><loc>$BASE_URL/p/$tail</loc>$lastmod<priority>0.6</priority></url>\n")
+        if r.has_api {
+            out.push_str("  <url><loc>$BASE_URL/docs/$tail</loc>$lastmod<priority>0.5</priority></url>\n")
+        }
+    }
+    out.push_str("</urlset>\n")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+pub fn build_packages_json(rows: Vec<ExportRow>, generated: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(65536)
+    out.push_str("{\"generated\":${jstr(generated)},\"count\":${std.text.show(rows.len())},\"packages\":[")
+    let first = true
+    for r in rows {
+        if !first {
+            out.push_str(",")
+        }
+        first = false
+        out.push_str("{\"name\":${jstr(r.name)}")
+        if r.summary == "" {
+            out.push_str(",\"summary\":null")
+        } else {
+            out.push_str(",\"summary\":${jstr(r.summary)}")
+        }
+        out.push_str(",\"repo\":${jstr(r.full_name)}")
+        if r.dir == "" {
+            out.push_str(",\"dir\":null")
+        } else {
+            out.push_str(",\"dir\":${jstr(r.dir)}")
+        }
+        let dirpart = if r.dir == "" { "" } else { "/${r.dir}" }
+        out.push_str(",\"url\":${jstr("$BASE_URL/p/${r.full_name}$dirpart")}")
+        if r.bundled {
+            out.push_str(",\"spec\":null")
+        } else {
+            let tag = if r.latest_tag == "" { "" } else { "@${r.latest_tag}" }
+            out.push_str(",\"spec\":${jstr("github:${r.full_name}$tag")}")
+        }
+        out.push_str(",\"caps\":${std.json.encode<Vec<str>>(r.caps)}")
+        out.push_str(",\"deps\":${std.json.encode<Vec<str>>(r.dep_names)}")
+        let ffi = if r.has_ffi { "true" } else { "false" }
+        out.push_str(",\"ffi\":$ffi")
+        let bundled = if r.bundled { "true" } else { "false" }
+        out.push_str(",\"bundled\":$bundled")
+        out.push_str(",\"stars\":${std.text.show(r.stars)}")
+        if r.license == "" {
+            out.push_str(",\"license\":null")
+        } else {
+            out.push_str(",\"license\":${jstr(r.license)}")
+        }
+        if r.latest_tag == "" {
+            out.push_str(",\"latest_tag\":null")
+        } else {
+            out.push_str(",\"latest_tag\":${jstr(r.latest_tag)}")
+        }
+        if r.pushed_at == "" {
+            out.push_str(",\"pushed_at\":null}")
+        } else {
+            out.push_str(",\"pushed_at\":${jstr(r.pushed_at)}}")
+        }
+    }
+    out.push_str("]}")
+    out.to_str() catch { std.Malformed { .. } => "{}" }
+}
+
+// ---------- page handlers (one DB open per request) ----------
+
+priv fn handle_page(db_path: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
+    let r = try { route_db(db_path, path, query, now_ns)? }
+    match r {
+        .Ok(resp) => resp
+        .Err(e) => server_error(err_msg(e))
+    }
+}
+
+priv fn route_db(db_path: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { CrawlError } {
+    let db = db_open(db_path)?
+    defer bsqlite.Database.close(move db)
+    let segs = segments(path)
+
+    if path == "/" {
+        let stats = q_stats(mut db)?
+        let top = q_top_community(mut db, 12)?
+        let recent = q_recently_pushed(mut db, 12)?
+        return resp_html(200, home_page(stats, top, recent))
+    }
+    if path == "/search" {
+        let q = query_param(query, "q").trim().clone()
+        let results = if q == "" { [] } else { q_search(mut db, q.clone(), 50)? }
+        return resp_html(200, search_results_page(q, results))
+    }
+    if path == "/bundled" {
+        let packages = q_bundled_packages(mut db)?
+        return resp_html(200, bundled_page(packages))
+    }
+    if path == "/docs" {
+        let all = q_api_overview(mut db, 300)?
+        let bundled: Vec<DocCard> = []
+        let community: Vec<DocCard> = []
+        for dc in all {
+            if dc.card.bundled {
+                bundled.push(dc.clone())
+            } else {
+                community.push(dc.clone())
+            }
+        }
+        return resp_html(200, docs_landing(bundled, community))
+    }
+    if segs.len() >= 3 && segs[0] == "p" {
+        let owner = segs[1].clone()
+        let repo = segs[2].clone()
+        let dir = join_rest(segs, 3)
+        let .Some(p) = q_get_package(mut db, owner, repo, dir)? else {
+            return not_found()
+        }
+        let api_count = q_api_count(mut db, p.id)?
+        let siblings = q_siblings(mut db, p.owner.clone(), p.repo.clone(), p.dir.clone())?
+        let used_by = q_dependents(mut db, p.name.clone(), p.full_name.clone(), p.id)?
+        let dep_links: Vec<(str, str)> = []
+        for dep in p.deps {
+            if dep.source == "bundled" {
+                if q_bundled_dir_for(mut db, dep.name.clone())? is .Some(d) {
+                    dep_links.push((dep.name.clone(), pkg_href("anomalyco", "blood", d)))
+                }
+            }
+        }
+        return resp_html(200, pkg_page(PkgPageData { pkg: p, api_count, siblings, used_by, dep_links, now_ns }))
+    }
+    if segs.len() >= 3 && segs[0] == "docs" {
+        let owner = segs[1].clone()
+        let repo = segs[2].clone()
+        let dir = join_rest(segs, 3)
+        let .Some(p) = q_get_package(mut db, owner, repo, dir)? else {
+            return not_found()
+        }
+        let items = q_api_items(mut db, p.id)?
+        if items.len() == 0 {
+            return not_found()
+        }
+        let files = q_api_files(mut db, p.id)?
+        let groups = group_api(files, items.clone())
+        let ksummary = kind_summary(items.clone())
+        let siblings = q_siblings(mut db, p.owner.clone(), p.repo.clone(), p.dir.clone())?
+        return resp_html(200, docs_page(p, groups, items.len().to_i64(), ksummary, siblings))
+    }
+    if segs.len() >= 3 && segs[0] == "badge" {
+        let owner = segs[1].clone()
+        // Root packages: /badge/o/r.svg puts the extension on the repo segment.
+        let repo_raw = segs[2].clone()
+        let repo = if segs.len() == 3 && repo_raw.ends_with(".svg") { repo_raw[0..repo_raw.len() - 4].clone() } else { repo_raw.clone() }
+        let dir_raw = join_rest(segs, 3)
+        let dir = if dir_raw.ends_with(".svg") { dir_raw[0..dir_raw.len() - 4].clone() } else { dir_raw.clone() }
+        let .Some(p) = q_get_package(mut db, owner, repo, dir)? else {
+            return not_found()
+        }
+        return resp_text(build_badge(p), "image/svg+xml", "public, max-age=3600")
+    }
+    if path == "/feed.xml" {
+        let recent = q_recently_pushed(mut db, 50)?
+        return resp_text(build_feed(recent), "application/rss+xml; charset=utf-8", "public, max-age=1800")
+    }
+    if path == "/sitemap.xml" {
+        let rows = q_sitemap(mut db)?
+        return resp_text(build_sitemap(rows), "application/xml", "public, max-age=3600")
+    }
+    if path == "/packages.json" {
+        let rows = q_export(mut db)?
+        let generated = std.time.format_rfc3339(std.time.Timestamp { ns: now_ns })
+        let r = resp_text(build_packages_json(rows, generated), "application/json; charset=utf-8", "public, max-age=1800")
+        return http.Response.with_header(move r, "Access-Control-Allow-Origin", "*")
+    }
+    not_found()
+}
+
+// ---------- static assets ----------
+
+priv fn safe_asset_name(name: str) -> bool {
+    if name == "" || name.len() > 80 {
+        return false
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !ok {
+            return false
+        }
+    }
+    !name.contains("..")
+}
+
+priv fn serve_static(static_dir: str, rel: str, ctype: str, cache: str) -> http.Response needs { std.sys.Fs } {
+    let body = std.sys.Fs.read("$static_dir/$rel") catch {
+        std.sys.IoError { .. } => return not_found()
+    }
+    let r = http.Response.bytes(200, move body).with_content_type(ctype)
+    if cache == "" { r } else { http.Response.with_header(move r, "Cache-Control", cache) }
+}
+
+priv fn handle_request(req: http.Request, db_path: str, static_dir: str) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let method = req.method()
+    if method != .Get && method != .Head {
+        return http.Response.empty(405)
+    }
+    let target = http.target(req.rx, req.head)
+
+    // Canonical host: 301 aliases to bloodbank.sh.
+    let host = header_str(req, "host")
+    if is_alias_host(host.trim()) {
+        let r = http.Response.empty(301)
+        return http.Response.with_header(move r, "Location", "https://$CANONICAL_HOST$target")
+    }
+
+    let qpos = target.find("?") ?? target.len()
+    let raw_path = target[0..qpos].clone()
+    let query = if qpos < target.len() { target[qpos + 1..target.len()].clone() } else { "" }
+    let .Some(path) = percent_decode_path(raw_path) else {
+        return not_found()
+    }
+
+    // Static files.
+    if path == "/favicon.svg" {
+        return serve_static(static_dir, "favicon.svg", "image/svg+xml", "public, max-age=86400")
+    }
+    if path == "/robots.txt" {
+        return serve_static(static_dir, "robots.txt", "text/plain; charset=utf-8", "public, max-age=3600")
+    }
+    if path == "/llms.txt" {
+        return serve_static(static_dir, "llms.txt", "text/plain; charset=utf-8", "public, max-age=3600")
+    }
+    if path == "/opensearch.xml" {
+        return serve_static(static_dir, "opensearch.xml", "application/opensearchdescription+xml", "public, max-age=86400")
+    }
+    if path == "/assets/site.css" {
+        return serve_static(static_dir, "site.css", "text/css; charset=utf-8", "public, max-age=3600")
+    }
+    if path.starts_with("/assets/fonts/") {
+        let name = path[14..path.len()].clone()
+        if safe_asset_name(name) && name.ends_with(".woff2") {
+            return serve_static(static_dir, "fonts/$name", "font/woff2", "public, max-age=604800, immutable")
+        }
+        return not_found()
+    }
+
+    let now = std.sys.Clock.wall()
+    handle_page(db_path, path, query, now.ns)
+}
+
+/// A request header's value as owned str ("" when absent or non-UTF-8).
+priv fn header_str(req: http.Request, name: str) -> str {
+    let span = http.header(req.rx, req.head, name) catch { std.NotFound { .. } => return "" }
+    let off = span.off.to_u64()
+    let end = off + span.len.to_u64()
+    let v = std.text.from_utf8_slice(req.rx.view_range(off, end)) catch { std.Malformed { .. } => return "" }
+    v.clone()
+}
+
+priv layer Site(db_path: str, static_dir: str): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {}
     fn handle(mut req: http.Request) -> http.Response {
-        let path = std.text.from_utf8_slice(req.path()) catch {
-            std.Malformed { .. } => return http.Response.empty(400)
-        }
-        if path == "/" {
-            let html = page_html(db_path.clone())
-            let out = std.bytes.Bytes.with_capacity(html.len())
-            out.push_str(html)
-            return http.Response.bytes(200, std.bytes.Bytes.into_vec(move out))
-                .with_content_type("text/html; charset=utf-8")
-        }
-        http.Response.empty(404)
+        handle_request(req, db_path.clone(), static_dir.clone())
     }
 }
 
-/// Runs the proof server: `crawler serve <db> [port]`.
-pub fn run_serve(db_path: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { CrawlError } {
-    let addr = std.sys.SocketAddr.parse_ip("127.0.0.1", port) catch {
+/// Runs the site: `crawler serve <db> [port] [static_dir]`.
+pub fn run_serve(db_path: str, port: u16, static_dir: str) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { CrawlError } {
+    let addr = std.sys.SocketAddr.parse_ip("0.0.0.0", port) catch {
         std.Malformed { .. } => fail CrawlError.Http { msg: "bad bind addr" }
     }
     let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128 }) catch {
         e => fail CrawlError.Http { msg: "listen $port: ${std.text.show(e)}" }
     }
     defer std.sys.Net.close_quiet(move listener)
-    std.sys.Stdio.eprintln("[crawler] serving on http://127.0.0.1:${std.text.show(port)}")
-    provide { Site(db_path.clone()) } {
+    std.sys.Stdio.eprintln("[serve] bloodbank on http://0.0.0.0:${std.text.show(port)} db=$db_path static=$static_dir")
+    provide { Site(db_path.clone(), static_dir.clone()) } {
         http.serve_on(listener, http.ServeOptions {}, { _ => .Continue }) catch {
             std.sys.IoError { .. } => fail CrawlError.Http { msg: "serve: io error" }
             _ => fail CrawlError.Http { msg: "serve: route conflict" }
         }
     }
+}
+
+test "badge svg basics" {
+    let p = PkgDetail {
+        id: 1, name: "x", dir: "", doc: "", summary: "", caps: [], test_caps: [],
+        deps: [], test_deps: [], has_ffi: false, bundled: false, raw: "",
+        owner: "o", repo: "r", full_name: "o/r", repo_description: "",
+        stars: 0, license: "", default_branch: "main", latest_tag: "v1.2.3", pushed_at: "",
+    }
+    let svg = build_badge(p)
+    assert svg.contains("v1.2.3")
+    assert svg.contains("blood pkg")
+    assert svg.starts_with("<svg")
+}
+
+test "query param decode" {
+    assert query_param("q=hello+world&x=1", "q") == "hello world"
+    assert query_param("q=a%26b", "q") == "a&b"
+    assert query_param("x=1", "q") == ""
 }

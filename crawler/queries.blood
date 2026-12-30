@@ -1,0 +1,369 @@
+// Read-side queries for the web server: the Blood port of queries.ts.
+namespace crawler
+
+/// One package card, as rendered in grids and lists.
+pub struct Card {
+    pub owner: str
+    pub repo: str
+    pub dir: str
+    pub name: str
+    pub summary: str
+    pub caps: Vec<str>
+    pub has_ffi: bool
+    pub bundled: bool
+    pub stars: i64
+    pub latest_tag: str
+    pub pushed_at: str
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, i: u64, c: u64) -> str {
+    let .Some(v) = rows.cell(i, c) else { return "" }
+    (v.as_str() ?? "").clone()
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, i: u64, c: u64) -> i64 {
+    let .Some(v) = rows.cell(i, c) else { return 0 }
+    v.as_i64() ?? 0
+}
+
+priv fn parse_caps_json(s: str) -> Vec<str> {
+    if s == "" {
+        return []
+    }
+    std.json.decode<Vec<str>>(s) catch { e => { let _ = e; [] } }
+}
+
+/// A dependency as stored in the packages.deps JSON column.
+@derive(std.Json)
+pub struct DepEntry {
+    pub name: str
+    pub source: str
+    @std.Json(default: true) pub git: str
+}
+
+priv fn parse_deps_json(s: str) -> Vec<DepEntry> {
+    if s == "" {
+        return []
+    }
+    std.json.decode<Vec<DepEntry>>(s) catch { e => { let _ = e; [] } }
+}
+
+priv const CARD_SELECT: str = "SELECT p.name, p.summary, p.caps, p.has_ffi, p.bundled, p.dir, r.owner, r.name AS repo, r.stars, r.latest_tag, r.pushed_at FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0"
+
+priv fn row_card(rows: bsqlite.RowSet, i: u64) -> Card {
+    Card {
+        name: cell_str(rows, i, 0),
+        summary: cell_str(rows, i, 1),
+        caps: parse_caps_json(cell_str(rows, i, 2)),
+        has_ffi: cell_i64(rows, i, 3) == 1,
+        bundled: cell_i64(rows, i, 4) == 1,
+        dir: cell_str(rows, i, 5),
+        owner: cell_str(rows, i, 6),
+        repo: cell_str(rows, i, 7),
+        stars: cell_i64(rows, i, 8),
+        latest_tag: cell_str(rows, i, 9),
+        pushed_at: cell_str(rows, i, 10),
+    }
+}
+
+priv fn cards_of(rows: bsqlite.RowSet) -> Vec<Card> {
+    let out: Vec<Card> = []
+    for i in 0..rows.len() {
+        out.push(row_card(rows, i))
+    }
+    out
+}
+
+/// Site-wide counters for the hero.
+pub struct SiteStats {
+    pub packages: i64
+    pub repos: i64
+    pub bundled: i64
+    pub blood_lines: i64
+}
+
+pub fn q_stats(mut db: bsqlite.Database) -> SiteStats needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT (SELECT count(*) FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0), (SELECT count(DISTINCT p.repo_id) FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.bundled = 0 AND r.mirror = 0), (SELECT count(*) FROM packages WHERE bundled = 1), (SELECT coalesce(sum(loc), 0) FROM repos WHERE mirror = 0)", [])?
+    SiteStats {
+        packages: cell_i64(rows, 0, 0),
+        repos: cell_i64(rows, 0, 1),
+        bundled: cell_i64(rows, 0, 2),
+        blood_lines: cell_i64(rows, 0, 3),
+    }
+}
+
+// One representative package per repo: the root package if there is one,
+// otherwise the least-nested manifest.
+priv const REP_SELECT: str = "SELECT p.name, p.summary, p.caps, p.has_ffi, p.bundled, p.dir, r.owner, r.name AS repo, r.stars, r.latest_tag, r.pushed_at FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY length(dir), dir) AS rn FROM packages WHERE name IS NOT NULL AND bundled = 0) p JOIN repos r ON r.id = p.repo_id WHERE p.rn = 1 AND r.mirror = 0"
+
+pub fn q_top_community(mut db: bsqlite.Database, limit: i64) -> Vec<Card> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "$REP_SELECT ORDER BY r.stars DESC, r.pushed_at DESC LIMIT ?", [bsqlite.OwnedVal.Int(limit)])?
+    cards_of(rows)
+}
+
+pub fn q_recently_pushed(mut db: bsqlite.Database, limit: i64) -> Vec<Card> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "$REP_SELECT ORDER BY r.pushed_at DESC LIMIT ?", [bsqlite.OwnedVal.Int(limit)])?
+    cards_of(rows)
+}
+
+pub fn q_bundled_packages(mut db: bsqlite.Database) -> Vec<Card> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "$CARD_SELECT AND p.bundled = 1 AND p.dir LIKE 'pkg/%' ORDER BY p.name", [])?
+    cards_of(rows)
+}
+
+/// FTS search with app-side ranking: exact name hit, then name prefix,
+/// then stars (bsqlite's bm25 is a stub, so rank here instead).
+pub fn q_search(mut db: bsqlite.Database, q: str, limit: u64) -> Vec<Card> needs { std.sys.Fs } fails { CrawlError } {
+    let terms = std.bytes.Bytes.with_capacity(q.len() + 8)
+    for raw_t in q.replace("'", " ").replace("\"", " ").split(" ") {
+        let t = raw_t.trim()
+        if t == "" {
+            continue
+        }
+        if terms.len() > 0 {
+            terms.push_str(" ")
+        }
+        terms.push_str("\"$t\"*")
+    }
+    let fts = terms.to_str() catch { std.Malformed { .. } => "" }
+    if fts == "" {
+        return []
+    }
+    let rows = db_query(mut db, "$CARD_SELECT AND p.id IN (SELECT rowid FROM packages_fts WHERE packages_fts MATCH ? LIMIT 200)", [bsqlite.OwnedVal.text(fts)]) catch {
+        // A malformed FTS query (stray operators) is a user error, not a server error.
+        CrawlError.Db { .. } => return []
+        e => fail e
+    }
+    let cards = cards_of(rows)
+    let lower_q = std.text.ascii_lower_str(q.trim())
+    cards.sort_by(|a: Card, b: Card| -> std.Ordering {
+        let a_exact: i64 = if std.text.ascii_lower_str(a.name) == lower_q { 0 } else { 1 }
+        let b_exact: i64 = if std.text.ascii_lower_str(b.name) == lower_q { 0 } else { 1 }
+        if a_exact != b_exact {
+            std.Ord.cmp(a_exact, b_exact)
+        } else {
+            std.Ord.cmp(b.stars, a.stars)
+        }
+    })
+    let out: Vec<Card> = []
+    for c in cards {
+        if out.len() >= limit {
+            break
+        }
+        out.push(c.clone())
+    }
+    out
+}
+
+/// Everything the package page needs about one package.
+pub struct PkgDetail {
+    pub id: i64
+    pub name: str
+    pub dir: str
+    pub doc: str
+    pub summary: str
+    pub caps: Vec<str>
+    pub test_caps: Vec<str>
+    pub deps: Vec<DepEntry>
+    pub test_deps: Vec<DepEntry>
+    pub has_ffi: bool
+    pub bundled: bool
+    pub raw: str
+    pub owner: str
+    pub repo: str
+    pub full_name: str
+    pub repo_description: str
+    pub stars: i64
+    pub license: str
+    pub default_branch: str
+    pub latest_tag: str
+    pub pushed_at: str
+}
+
+pub fn q_get_package(mut db: bsqlite.Database, owner: str, repo: str, dir: str) -> Option<PkgDetail> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT p.id, p.name, p.dir, p.doc, p.summary, p.caps, p.test_caps, p.deps, p.test_deps, p.has_ffi, p.bundled, p.raw, r.owner, r.name, r.full_name, r.description, r.stars, r.license, r.default_branch, r.latest_tag, r.pushed_at FROM packages p JOIN repos r ON r.id = p.repo_id WHERE r.owner = ? AND r.name = ? AND p.dir = ? AND r.mirror = 0", [
+        bsqlite.OwnedVal.text(owner),
+        bsqlite.OwnedVal.text(repo),
+        bsqlite.OwnedVal.text(dir),
+    ])?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(PkgDetail {
+        id: cell_i64(rows, 0, 0),
+        name: cell_str(rows, 0, 1),
+        dir: cell_str(rows, 0, 2),
+        doc: cell_str(rows, 0, 3),
+        summary: cell_str(rows, 0, 4),
+        caps: parse_caps_json(cell_str(rows, 0, 5)),
+        test_caps: parse_caps_json(cell_str(rows, 0, 6)),
+        deps: parse_deps_json(cell_str(rows, 0, 7)),
+        test_deps: parse_deps_json(cell_str(rows, 0, 8)),
+        has_ffi: cell_i64(rows, 0, 9) == 1,
+        bundled: cell_i64(rows, 0, 10) == 1,
+        raw: cell_str(rows, 0, 11),
+        owner: cell_str(rows, 0, 12),
+        repo: cell_str(rows, 0, 13),
+        full_name: cell_str(rows, 0, 14),
+        repo_description: cell_str(rows, 0, 15),
+        stars: cell_i64(rows, 0, 16),
+        license: cell_str(rows, 0, 17),
+        default_branch: cell_str(rows, 0, 18),
+        latest_tag: cell_str(rows, 0, 19),
+        pushed_at: cell_str(rows, 0, 20),
+    })
+}
+
+pub fn q_siblings(mut db: bsqlite.Database, owner: str, repo: str, exclude_dir: str) -> Vec<Card> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "$CARD_SELECT AND r.owner = ? AND r.name = ? AND p.dir != ? ORDER BY p.name", [
+        bsqlite.OwnedVal.text(owner),
+        bsqlite.OwnedVal.text(repo),
+        bsqlite.OwnedVal.text(exclude_dir),
+    ])?
+    cards_of(rows)
+}
+
+/// Packages that depend on `name` (bundled-name match) or on this repo (git match).
+pub fn q_dependents(mut db: bsqlite.Database, name: str, full_repo: str, own_id: i64) -> Vec<Card> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "$CARD_SELECT AND p.id != ? AND (p.deps LIKE ? OR p.deps LIKE ?) ORDER BY p.bundled ASC, r.stars DESC LIMIT 200", [
+        bsqlite.OwnedVal.Int(own_id),
+        bsqlite.OwnedVal.text("%\"name\":\"$name\"%"),
+        bsqlite.OwnedVal.text("%github:$full_repo%"),
+    ])?
+    cards_of(rows)
+}
+
+pub fn q_api_count(mut db: bsqlite.Database, package_id: i64) -> i64 needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT count(*) FROM api_items WHERE package_id = ?", [bsqlite.OwnedVal.Int(package_id)])?
+    cell_i64(rows, 0, 0)
+}
+
+pub fn q_api_items(mut db: bsqlite.Database, package_id: i64) -> Vec<ApiItem> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT file, kind, name, signature, coalesce(doc, '') FROM api_items WHERE package_id = ? ORDER BY file, id", [bsqlite.OwnedVal.Int(package_id)])?
+    let out: Vec<ApiItem> = []
+    for i in 0..rows.len() {
+        out.push(ApiItem {
+            kind: cell_str(rows, i, 1),
+            name: cell_str(rows, i, 2),
+            signature: cell_str(rows, i, 3),
+            doc: cell_str(rows, i, 4),
+        })
+    }
+    out
+}
+
+/// File paths of the API items, parallel to q_api_items (same order).
+pub fn q_api_files(mut db: bsqlite.Database, package_id: i64) -> Vec<str> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT file FROM api_items WHERE package_id = ? ORDER BY file, id", [bsqlite.OwnedVal.Int(package_id)])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        out.push(cell_str(rows, i, 0))
+    }
+    out
+}
+
+/// A card plus its API item count, for the /docs landing page.
+pub struct DocCard {
+    pub card: Card
+    pub api_count: i64
+}
+
+pub fn q_api_overview(mut db: bsqlite.Database, limit: i64) -> Vec<DocCard> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT p.name, p.summary, p.caps, p.has_ffi, p.bundled, p.dir, r.owner, r.name AS repo, r.stars, r.latest_tag, r.pushed_at, count(a.id) FROM api_items a JOIN packages p ON p.id = a.package_id JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0 GROUP BY a.package_id ORDER BY p.bundled DESC, r.stars DESC, p.name LIMIT ?", [bsqlite.OwnedVal.Int(limit)])?
+    let out: Vec<DocCard> = []
+    for i in 0..rows.len() {
+        out.push(DocCard { card: row_card(rows, i), api_count: cell_i64(rows, i, 11) })
+    }
+    out
+}
+
+/// Resolve a bundled dep name to its dir in anomalyco/blood, if indexed.
+pub fn q_bundled_dir_for(mut db: bsqlite.Database, name: str) -> Option<str> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT p.dir FROM packages p JOIN repos r ON r.id = p.repo_id WHERE r.full_name = 'anomalyco/blood' AND p.name = ? LIMIT 1", [bsqlite.OwnedVal.text(name)])?
+    if rows.len() == 0 {
+        return .None
+    }
+    .Some(cell_str(rows, 0, 0))
+}
+
+/// Rows for /packages.json: full dataset export.
+pub struct ExportRow {
+    pub name: str
+    pub summary: str
+    pub dir: str
+    pub caps: Vec<str>
+    pub dep_names: Vec<str>
+    pub has_ffi: bool
+    pub bundled: bool
+    pub full_name: str
+    pub stars: i64
+    pub license: str
+    pub latest_tag: str
+    pub pushed_at: str
+}
+
+pub fn q_export(mut db: bsqlite.Database) -> Vec<ExportRow> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT p.name, p.summary, p.dir, p.caps, p.deps, p.has_ffi, p.bundled, r.full_name, r.stars, r.license, r.latest_tag, r.pushed_at FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0 ORDER BY r.stars DESC, p.name", [])?
+    let out: Vec<ExportRow> = []
+    for i in 0..rows.len() {
+        let deps = parse_deps_json(cell_str(rows, i, 4))
+        let dep_names: Vec<str> = []
+        for d in deps {
+            dep_names.push(d.name.clone())
+        }
+        out.push(ExportRow {
+            name: cell_str(rows, i, 0),
+            summary: cell_str(rows, i, 1),
+            dir: cell_str(rows, i, 2),
+            caps: parse_caps_json(cell_str(rows, i, 3)),
+            dep_names,
+            has_ffi: cell_i64(rows, i, 5) == 1,
+            bundled: cell_i64(rows, i, 6) == 1,
+            full_name: cell_str(rows, i, 7),
+            stars: cell_i64(rows, i, 8),
+            license: cell_str(rows, i, 9),
+            latest_tag: cell_str(rows, i, 10),
+            pushed_at: cell_str(rows, i, 11),
+        })
+    }
+    out
+}
+
+/// Rows for sitemap.xml.
+pub struct MapRow {
+    pub owner: str
+    pub repo: str
+    pub dir: str
+    pub pushed_at: str
+    pub has_api: bool
+}
+
+pub fn q_sitemap(mut db: bsqlite.Database) -> Vec<MapRow> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT r.owner, r.name AS repo, p.dir, r.pushed_at, EXISTS(SELECT 1 FROM api_items a WHERE a.package_id = p.id) FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0 ORDER BY r.stars DESC", [])?
+    let out: Vec<MapRow> = []
+    for i in 0..rows.len() {
+        out.push(MapRow {
+            owner: cell_str(rows, i, 0),
+            repo: cell_str(rows, i, 1),
+            dir: cell_str(rows, i, 2),
+            pushed_at: cell_str(rows, i, 3),
+            has_api: cell_i64(rows, i, 4) == 1,
+        })
+    }
+    out
+}
+
+/// Rebuilds the contentless FTS table (drop + create + reinsert).
+pub fn rebuild_fts(mut db: bsqlite.Database) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "DROP TABLE IF EXISTS packages_fts", [])?
+    db_run(mut db, "CREATE VIRTUAL TABLE packages_fts USING fts5(name, summary, owner, repo, content='', contentless_delete=1, tokenize='unicode61')", [])?
+    db_run(mut db, "INSERT INTO packages_fts(rowid, name, summary, owner, repo) SELECT p.id, p.name, coalesce(p.summary, ''), r.owner, r.name FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0", [])?
+}
+
+test "deps json round trip" {
+    let deps = parse_deps_json("[{\"name\":\"http\",\"source\":\"bundled\"},{\"name\":\"x\",\"source\":\"git\",\"git\":\"github:a/b\"}]")
+    assert deps.len() == 2
+    assert deps[0].name == "http"
+    assert deps[0].git == ""
+    assert deps[1].git == "github:a/b"
+}

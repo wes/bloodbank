@@ -1,0 +1,499 @@
+// Package detail page and API docs pages.
+namespace crawler
+
+/// Data assembled for the package page.
+pub struct PkgPageData {
+    pub pkg: PkgDetail
+    pub api_count: i64
+    pub siblings: Vec<Card>
+    pub used_by: Vec<Card>
+    pub dep_links: Vec<(str, str)>
+    pub now_ns: i64
+}
+
+priv fn dep_link_for(links: Vec<(str, str)>, name: str) -> str {
+    for l in links {
+        if l.0 == name {
+            return l.1.clone()
+        }
+    }
+    ""
+}
+
+pub fn pkg_page(d: PkgPageData) -> str {
+    let p = d.pkg
+    let page_url = "$BASE_URL${pkg_href(p.owner, p.repo, p.dir)}"
+    let badge_path = if p.dir == "" { "/badge/${p.owner}/${p.repo}.svg" } else { "/badge/${p.owner}/${p.repo}/${p.dir}.svg" }
+
+    let install = if p.bundled {
+        "deps: [Dep { name: \"${p.name}\" }]"
+    } else {
+        let tag = if p.latest_tag == "" { "" } else { "@${p.latest_tag}" }
+        let spec = "github:${p.owner}/${p.repo}$tag"
+        if p.dir == "" {
+            "blood pkg add $spec"
+        } else {
+            "# monorepo package — add the repo, then depend on \"${p.name}\"\nblood pkg add $spec"
+        }
+    }
+
+    // JSON-LD (hand-built: values JSON-escaped with jstr).
+    let ld = std.bytes.Bytes.with_capacity(512)
+    ld.push_str("[{\"@context\":\"https://schema.org\",\"@type\":\"SoftwareSourceCode\",\"name\":${jstr(p.name)}")
+    if p.summary != "" {
+        ld.push_str(",\"description\":${jstr(p.summary)}")
+    }
+    ld.push_str(",\"url\":${jstr(page_url)},\"codeRepository\":${jstr("https://github.com/${p.full_name}")},\"programmingLanguage\":{\"@type\":\"ComputerLanguage\",\"name\":\"Blood\"}")
+    if p.license != "" {
+        ld.push_str(",\"license\":${jstr("https://spdx.org/licenses/${p.license}")}")
+    }
+    if p.latest_tag != "" {
+        ld.push_str(",\"version\":${jstr(p.latest_tag)}")
+    }
+    if p.pushed_at != "" {
+        ld.push_str(",\"dateModified\":${jstr(p.pushed_at)}")
+    }
+    ld.push_str("},{\"@context\":\"https://schema.org\",\"@type\":\"BreadcrumbList\",\"itemListElement\":[{\"@type\":\"ListItem\",\"position\":1,\"name\":\"bloodbank\",\"item\":\"https://bloodbank.sh/\"},{\"@type\":\"ListItem\",\"position\":2,\"name\":${jstr(p.full_name)},\"item\":${jstr(page_url)}}")
+    if p.dir != "" {
+        ld.push_str(",{\"@type\":\"ListItem\",\"position\":3,\"name\":${jstr(p.name)},\"item\":${jstr(page_url)}}")
+    }
+    ld.push_str("]}]")
+    let ld_str = ld.to_str() catch { std.Malformed { .. } => "[]" }
+
+    let desc = if p.summary == "" { "${p.name}: a package for the Blood programming language by ${p.owner}." } else { p.summary.clone() }
+    let head_seo = seo_head("${p.name} · bloodbank", desc, page_url, "$BASE_URL/og${pkg_href(p.owner, p.repo, p.dir)}")
+    let head = html"""
+${head_seo}
+${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")}
+"""
+
+    // --- head band ---
+    let dir_crumb = if p.dir == "" { html.Html.raw_trusted("") } else { html"""
+/ ${p.dir}
+""" }
+    let bundled_tag = if p.bundled { html"""
+<span class="tag-bundled">bundled with toolchain</span>
+""" } else { html.Html.raw_trusted("") }
+    let sum_html = if p.summary == "" { html.Html.raw_trusted("") } else { html"""
+<p class="sum">${p.summary}</p>
+""" }
+    let meta_bits: Vec<html.Html> = []
+    if !p.bundled {
+        meta_bits.push(html"""
+<span>★ <b>${fmt_commas(p.stars)}</b></span>
+""")
+        if p.latest_tag != "" {
+            meta_bits.push(html"""
+<span>latest tag <b>${p.latest_tag}</b></span>
+""")
+        }
+    }
+    meta_bits.push(html"""
+<span>pushed <b>${time_ago(d.now_ns, p.pushed_at)}</b></span>
+""")
+    if p.license != "" {
+        meta_bits.push(html"""
+<span>license <b>${p.license}</b></span>
+""")
+    }
+    let meta_row = html.join(meta_bits, html.Html.raw_trusted("\n"))
+
+    // --- main column ---
+    let api_link = if d.api_count > 0 { html"""
+<p class="api-link"><a href="${docs_href(p.owner, p.repo, p.dir)}">API documentation ▸ ${d.api_count} public items</a></p>
+""" } else { html.Html.raw_trusted("") }
+
+    let about = if p.doc == "" { html.Html.raw_trusted("") } else { html"""
+<h3>About</h3>
+<div class="doc-block">${p.doc}</div>
+""" }
+
+    let deps_html = if p.deps.len() == 0 { html.Html.raw_trusted("") } else {
+        let items: Vec<html.Html> = []
+        for dep in p.deps {
+            let link = dep_link_for(d.dep_links, dep.name)
+            if dep.source == "bundled" && link != "" {
+                items.push(html"""
+<li><a href="${link}">${dep.name}</a><span class="src">bundled</span></li>
+""")
+            } else {
+                let srclabel = if dep.source == "git" {
+                    if dep.git == "" { "git" } else { dep.git.clone() }
+                } else {
+                    dep.source.clone()
+                }
+                items.push(html"""
+<li><span>${dep.name}</span><span class="src">${srclabel}</span></li>
+""")
+            }
+        }
+        let lis = html.join(items, html.Html.raw_trusted(""))
+        html"""
+<h3>Dependencies (${p.deps.len()})</h3>
+<ul class="deps">${lis}</ul>
+"""
+    }
+
+    let sibs = if d.siblings.len() == 0 { html.Html.raw_trusted("") } else {
+        let items: Vec<html.Html> = []
+        for s in d.siblings {
+            let sum = if s.summary == "" { html.Html.raw_trusted("") } else {
+                let cut = s.summary[0..s.summary.floor_char_boundary(70)].clone()
+                html"""
+<span class="src">${cut}</span>
+"""
+            }
+            items.push(html"""
+<li><a href="${pkg_href(s.owner, s.repo, s.dir)}">${s.name}</a>${sum}</li>
+""")
+        }
+        let lis = html.join(items, html.Html.raw_trusted(""))
+        html"""
+<h3>Also in this repo</h3>
+<ul class="deps">${lis}</ul>
+"""
+    }
+
+    // --- aside ---
+    let caps_html = if p.caps.len() == 0 {
+        html"""
+<span class="cap pure">pure — no capabilities requested</span>
+"""
+    } else {
+        let items: Vec<html.Html> = []
+        for c in p.caps {
+            items.push(html"""
+<span class="cap">${c}</span>
+""")
+        }
+        let spans = html.join(items, html.Html.raw_trusted(""))
+        html"""
+<div class="meta" style="display:flex; gap:6px; flex-wrap:wrap;">${spans}</div>
+"""
+    }
+    let test_caps_html = if p.test_caps.len() == 0 { html.Html.raw_trusted("") } else {
+        let items: Vec<html.Html> = []
+        for c in p.test_caps {
+            items.push(html"""
+<span class="cap neutral">${c}</span>
+""")
+        }
+        let spans = html.join(items, html.Html.raw_trusted(""))
+        html"""
+<div class="row" style="margin-top:10px;"><span>tests also use</span></div>
+<div style="display:flex; gap:6px; flex-wrap:wrap;">${spans}</div>
+"""
+    }
+    let ffi_html = if p.has_ffi { html"""
+<div class="row" style="margin-top:10px;"><span>links native code</span><b>ffi</b></div>
+""" } else { html.Html.raw_trusted("") }
+
+    let used_by = if d.used_by.len() == 0 { html.Html.raw_trusted("") } else {
+        let items: Vec<html.Html> = []
+        let shown: u64 = 0
+        for u in d.used_by {
+            if shown >= 10 {
+                break
+            }
+            let label = if u.bundled { "toolchain" } else { "${u.owner}/${u.repo}" }
+            items.push(html"""
+<li><a href="${pkg_href(u.owner, u.repo, u.dir)}">${u.name}</a><span class="src">${label}</span></li>
+""")
+            shown += 1
+        }
+        if d.used_by.len() > 10 {
+            items.push(html"""
+<li><span class="src">…and ${d.used_by.len() - 10} more</span></li>
+""")
+        }
+        let lis = html.join(items, html.Html.raw_trusted(""))
+        let plural = if d.used_by.len() == 1 { "package" } else { "packages" }
+        html"""
+<div class="box"><h4>Used by ${d.used_by.len()} ${plural}</h4><ul class="deps">${lis}</ul></div>
+"""
+    }
+
+    let src_href = if p.dir == "" { "https://github.com/${p.full_name}" } else { "https://github.com/${p.full_name}/tree/${p.default_branch}/${p.dir}" }
+    let repo_desc = if p.repo_description == "" { html.Html.raw_trusted("") } else { html"""
+<p style="font-size:13px; color:var(--text-dim); margin:8px 0 0;">${p.repo_description}</p>
+""" }
+
+    let badge_box = if p.bundled { html.Html.raw_trusted("") } else {
+        let badge_snippet = "[![blood pkg](https://bloodbank.sh$badge_path)]($page_url)"
+        html"""
+<div class="box"><h4>Badge</h4>
+<img src="${badge_path}" alt="blood pkg badge" height="20" style="margin-bottom:8px;">
+<pre class="snippet" style="font-size:11px; margin:0; white-space:pre-wrap; word-break:break-all;">${badge_snippet}</pre>
+</div>
+"""
+    }
+    let prealpha_box = if p.bundled { html.Html.raw_trusted("") } else { html"""
+<div class="box" style="border-color: rgba(229,72,77,.25);"><h4 style="color: var(--blood);">Pre-alpha</h4>
+<p style="font-size:12.5px; color:var(--text-dim); margin:0;">Blood has no backward compatibility before 1.0 — expect this package to break between toolchain releases.</p>
+</div>
+""" }
+
+    let body = html"""
+<div class="pkg-head"><div class="wrap">
+<div class="crumbs"><a href="/">bloodbank</a> / <a href="https://github.com/${p.full_name}" target="_blank" rel="noreferrer">${p.full_name}</a> ${dir_crumb}</div>
+<h1>${p.name} ${bundled_tag}</h1>
+${sum_html}
+<div class="meta-row">${meta_row}</div>
+</div></div>
+<div class="wrap"><div class="pkg-body">
+<main>
+<h3>Install</h3>
+<pre class="snippet">${install}</pre>
+${api_link}
+${about}
+${deps_html}
+${sibs}
+<h3>Manifest</h3>
+<pre class="snippet">${p.raw.trim()}</pre>
+</main>
+<aside>
+<div class="box"><h4>Capabilities</h4>
+${caps_html}
+${test_caps_html}
+${ffi_html}
+</div>
+${used_by}
+<div class="box"><h4>Repository</h4>
+<div class="row"><span>source</span><b><a href="${src_href}" target="_blank" rel="noreferrer">GitHub ↗</a></b></div>
+${repo_desc}
+</div>
+${badge_box}
+${prealpha_box}
+</aside>
+</div></div>
+"""
+    layout(head, body, false)
+}
+
+/// /docs landing page.
+pub fn docs_landing(bundled: Vec<DocCard>, community: Vec<DocCard>) -> str {
+    let head = seo_head(
+        "API docs · bloodbank",
+        "Auto-generated API documentation for Blood packages: public functions, structs, enums and traits with their doc comments, extracted from the sources on GitHub.",
+        "$BASE_URL/docs", "")
+    let bl: Vec<html.Html> = []
+    for dc in bundled {
+        let c = dc.card
+        let sum = if c.summary == "" { html.Html.raw_trusted("") } else {
+            let cut = c.summary[0..c.summary.floor_char_boundary(90)].clone()
+            html"""
+<span class="s">${cut}</span>
+"""
+        }
+        bl.push(html"""
+<li><a href="${docs_href(c.owner, c.repo, c.dir)}">${c.name}</a><span class="n">${dc.api_count}</span>${sum}</li>
+""")
+    }
+    let cl: Vec<html.Html> = []
+    for dc in community {
+        let c = dc.card
+        let tail = if c.summary == "" { "" } else { " — ${c.summary[0..c.summary.floor_char_boundary(70)]}" }
+        cl.push(html"""
+<li><a href="${docs_href(c.owner, c.repo, c.dir)}">${c.name}</a><span class="n">${dc.api_count}</span><span class="s">${c.owner}/${c.repo}${tail}</span></li>
+""")
+    }
+    let bundled_lis = html.join(bl, html.Html.raw_trusted("\n"))
+    let community_lis = html.join(cl, html.Html.raw_trusted("\n"))
+    let community_html = if cl.len() == 0 { html.Html.raw_trusted("") } else { html"""
+<section><h2>Community packages</h2><ul class="docs-grid">
+${community_lis}
+</ul></section>
+""" }
+    let body = html"""
+<div class="pkg-head"><div class="wrap">
+<h1>API docs</h1>
+<p class="sum">public <code>pub</code> declarations and <code>///</code> doc comments, pulled straight from each package's Blood sources on github. regenerated on every crawl.</p>
+</div></div>
+<div class="wrap">
+<section><h2>Toolchain packages</h2><ul class="docs-grid">
+${bundled_lis}
+</ul></section>
+${community_html}
+</div>
+"""
+    layout(head, body, false)
+}
+
+priv fn file_anchor(f: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(f.len())
+    let last_dash = false
+    for i in 0..f.len() {
+        let b = f.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if ok {
+            out.push_byte(b)
+            last_dash = false
+        } else if !last_dash {
+            out.push_byte('-')
+            last_dash = true
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "f" }
+}
+
+/// Signature with the leading `pub kind ` stripped (the kind is shown as a chip).
+priv fn strip_sig(sig: str, kind: str) -> str {
+    let prefix = "pub $kind "
+    if sig.starts_with(prefix) {
+        return sig[prefix.len()..sig.len()].trim().clone()
+    }
+    sig.clone()
+}
+
+/// One source file's group of API items.
+pub struct ApiFileGroup {
+    pub file: str
+    pub items: Vec<ApiItem>
+}
+
+/// Groups parallel (files, items) rows into per-file groups (rows are file-sorted).
+pub fn group_api(files: Vec<str>, items: Vec<ApiItem>) -> Vec<ApiFileGroup> {
+    let out: Vec<ApiFileGroup> = []
+    for i in 0..items.len() {
+        let f = files[i].clone()
+        let last = out.len()
+        if last == 0 || out[last - 1].file != f {
+            out.push(ApiFileGroup { file: f, items: [] })
+        }
+        out[out.len() - 1].items.push(items[i].clone())
+    }
+    out
+}
+
+/// Counts items per kind, rendered as "12 fns, 3 structs".
+pub fn kind_summary(items: Vec<ApiItem>) -> str {
+    let kinds: Vec<(str, u64)> = []
+    for it in items {
+        let found = false
+        for i in 0..kinds.len() {
+            if kinds[i].0 == it.kind {
+                kinds[i].1 += 1
+                found = true
+                break
+            }
+        }
+        if !found {
+            kinds.push((it.kind.clone(), 1))
+        }
+    }
+    kinds.sort_by(|a: (str, u64), b: (str, u64)| -> std.Ordering { std.Ord.cmp(b.1, a.1) })
+    let out = std.bytes.Bytes.with_capacity(64)
+    for k in kinds {
+        if out.len() > 0 {
+            out.push_str(", ")
+        }
+        let plural = if k.1 == 1 || k.0 == "types" { "" } else { "s" }
+        out.push_str("${std.text.show(k.1)} ${k.0}$plural")
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// /docs/{owner}/{repo}[/dir] page.
+pub fn docs_page(p: PkgDetail, groups: Vec<ApiFileGroup>, total: i64, ksummary: str, siblings: Vec<Card>) -> str {
+    let pkg_path = if p.dir == "" { "${p.owner}/${p.repo}" } else { "${p.owner}/${p.repo}/${p.dir}" }
+    let head = seo_head(
+        "${p.name} API docs · bloodbank",
+        "API documentation for ${p.name}, a Blood package: $ksummary. Extracted from the source on GitHub.",
+        "$BASE_URL/docs/$pkg_path",
+        "$BASE_URL/og/p/$pkg_path")
+
+    let sections: Vec<html.Html> = []
+    for g in groups {
+        let anchor = file_anchor(g.file)
+        let src_url = "https://github.com/${p.full_name}/blob/${p.default_branch}/${g.file}"
+        sections.push(html"""
+<h3 id="${anchor}" class="api-file"><a href="${src_url}" target="_blank" rel="noreferrer">${g.file} ↗</a></h3>
+""")
+        for it in g.items {
+            let doc_html = if it.doc == "" { html.Html.raw_trusted("") } else { html"""
+<div class="api-doc">${it.doc}</div>
+""" }
+            sections.push(html"""
+<div class="api-item" id="${anchor}-${it.name}">
+<pre class="snippet api-sig"><span class="kind">${it.kind}</span> ${strip_sig(it.signature, it.kind)}</pre>
+${doc_html}
+</div>
+""")
+        }
+    }
+    let main_html = html.join(sections, html.Html.raw_trusted("\n"))
+
+    let toc: Vec<html.Html> = []
+    for g in groups {
+        let short = last_segment(g.file)
+        toc.push(html"""
+<li><a href="#${file_anchor(g.file)}">${short}</a><span class="src">${g.items.len()}</span></li>
+""")
+    }
+    let toc_lis = html.join(toc, html.Html.raw_trusted(""))
+
+    let sib_html = if siblings.len() == 0 { html.Html.raw_trusted("") } else {
+        let items: Vec<html.Html> = []
+        for s in siblings {
+            items.push(html"""
+<li><a href="${pkg_href(s.owner, s.repo, s.dir)}">${s.name}</a></li>
+""")
+        }
+        let lis = html.join(items, html.Html.raw_trusted(""))
+        html"""
+<div class="box"><h4>Also in this repo</h4><ul class="deps">${lis}</ul></div>
+"""
+    }
+    let bundled_tag = if p.bundled { html"""
+<span class="tag-bundled">bundled with toolchain</span>
+""" } else { html.Html.raw_trusted("") }
+    let sum_html = if p.summary == "" { html.Html.raw_trusted("") } else { html"""
+<p class="sum">${p.summary}</p>
+""" }
+    let tag_html = if p.latest_tag == "" { html.Html.raw_trusted("") } else { html"""
+<span>as of <b>${p.latest_tag}</b></span>
+""" }
+
+    let body = html"""
+<div class="pkg-head"><div class="wrap">
+<div class="crumbs"><a href="/">bloodbank</a> / <a href="/docs">docs</a> / <a href="${pkg_href(p.owner, p.repo, p.dir)}">${p.name}</a></div>
+<h1>${p.name} <span class="docs-mark">API</span> ${bundled_tag}</h1>
+${sum_html}
+<div class="meta-row"><span><b>${total}</b> public items</span><span>${ksummary}</span>${tag_html}</div>
+</div></div>
+<div class="wrap"><div class="pkg-body">
+<main class="api-main">
+${main_html}
+<p class="api-note">Extracted from <code>pub</code> declarations and <code>///</code> doc comments in the repository's Blood sources. Blood is pre-alpha; APIs change between tags.</p>
+</main>
+<aside>
+<div class="box"><h4>Package</h4>
+<div class="row"><span>index page</span><b><a href="${pkg_href(p.owner, p.repo, p.dir)}">${p.name}</a></b></div>
+<div class="row"><span>source</span><b><a href="https://github.com/${p.full_name}" target="_blank" rel="noreferrer">GitHub ↗</a></b></div>
+</div>
+<div class="box"><h4>Files (${groups.len()})</h4><ul class="deps api-toc">${toc_lis}</ul></div>
+${sib_html}
+</aside>
+</div></div>
+"""
+    layout(head, body, false)
+}
+
+priv fn last_segment(path: str) -> str {
+    let idx = path.find("/") catch { std.NotFound { .. } => return path.clone() }
+    let _ = idx
+    let last: u64 = 0
+    let i: u64 = 0
+    while true {
+        let next = path.find_from("/", i) catch { std.NotFound { .. } => break }
+        last = next + 1
+        i = next + 1
+    }
+    path[last..path.len()].clone()
+}
+
+test "file anchor and last segment" {
+    assert file_anchor("pkg/http/server.blood") == "pkg-http-server-blood"
+    assert last_segment("pkg/http/server.blood") == "server.blood"
+    assert last_segment("main.blood") == "main.blood"
+}

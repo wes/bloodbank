@@ -1,0 +1,325 @@
+// HTML views: the Blood port of the Svelte templates, rendered with pkg/html.
+namespace crawler
+
+pub const BASE_URL: str = "https://bloodbank.sh"
+
+/// 1234567 -> "1,234,567"
+pub fn fmt_commas(n: i64) -> str {
+    let digits = std.text.show(n)
+    let neg = digits.starts_with("-")
+    let body = if neg { digits[1..digits.len()].clone() } else { digits.clone() }
+    let out = std.bytes.Bytes.with_capacity(body.len() + 4)
+    if neg {
+        out.push_str("-")
+    }
+    let len = body.len()
+    for i in 0..len {
+        if i > 0 && (len - i) % 3 == 0 {
+            out.push_str(",")
+        }
+        out.push_str(body[i..i + 1])
+    }
+    out.to_str() catch { std.Malformed { .. } => digits }
+}
+
+/// "2026-12-01T…Z" -> "today" / "3 days ago" / "2 months ago"
+pub fn time_ago(now_ns: i64, iso: str) -> str {
+    if iso == "" {
+        return "—"
+    }
+    let ts = std.time.parse_rfc3339(iso) catch { e => { let _ = e; return "—" } }
+    let days = (now_ns - ts.ns) / 86_400_000_000_000
+    if days <= 0 {
+        return "today"
+    }
+    if days == 1 {
+        return "yesterday"
+    }
+    if days < 30 {
+        return "${std.text.show(days)} days ago"
+    }
+    let months = days / 30
+    if months == 1 { "a month ago" } else { "${std.text.show(months)} months ago" }
+}
+
+pub fn pkg_href(owner: str, repo: str, dir: str) -> str {
+    if dir == "" { "/p/$owner/$repo" } else { "/p/$owner/$repo/$dir" }
+}
+
+pub fn docs_href(owner: str, repo: str, dir: str) -> str {
+    if dir == "" { "/docs/$owner/$repo" } else { "/docs/$owner/$repo/$dir" }
+}
+
+priv const DROP_SVG: str = "<svg viewBox=\"0 0 24 34\" aria-hidden=\"true\"><path d=\"M12 1 C 9.5 8 1.5 17.5 1.5 23.5 a 10.5 10 0 0 0 21 0 C 22.5 17.5 14.5 8 12 1 Z\"/></svg>"
+
+/// JSON string literal (quoted, escaped) for hand-built JSON-LD.
+pub fn jstr(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// SEO meta block shared by all pages.
+pub fn seo_head(title: str, description: str, url: str, image: str) -> html.Html {
+    let canonical = if url == "" { html.Html.raw_trusted("") } else {
+        html"""
+<link rel="canonical" href="${url}">
+<meta property="og:url" content="${url}">
+"""
+    }
+    let img = if image == "" { "$BASE_URL/og.png" } else { image.clone() }
+    html"""
+<title>${title}</title>
+<meta name="description" content="${description}">
+${canonical}
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="bloodbank">
+<meta property="og:title" content="${title}">
+<meta property="og:description" content="${description}">
+<meta property="og:image" content="${img}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">
+<meta name="twitter:image" content="${img}">
+"""
+}
+
+/// Full document shell: head + optional site header + body + footer.
+pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
+    let drop = html.Html.raw_trusted(DROP_SVG.clone())
+    let header = if is_home { html.Html.raw_trusted("") } else {
+        html"""
+<header class="site"><div class="wrap">
+<a href="/" class="logo">${drop}<span class="mark">bloodbank</span></a>
+<nav class="main">
+<a href="/bundled">Toolchain</a>
+<a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org ↗</a>
+<a href="/docs">Docs</a>
+</nav>
+<form action="/search" method="get"><input type="search" name="q" placeholder="search packages…" aria-label="Search packages"></form>
+</div></header>
+"""
+    }
+    let doc = html"""
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="stylesheet" href="/assets/site.css">
+<link rel="alternate" type="application/rss+xml" title="bloodbank — new &amp; updated Blood packages" href="${BASE_URL}/feed.xml">
+<link rel="search" type="application/opensearchdescription+xml" title="bloodbank" href="${BASE_URL}/opensearch.xml">
+<script defer src="https://umami.limehosting.com/script.js" data-website-id="14cd8e95-035b-4e8b-9327-4c7eefbe2e9f"></script>
+${head}
+</head><body>
+${header}
+${body}
+<footer class="site"><div class="wrap">
+<span>bloodbank — an unofficial index of packages for the <a href="https://github.com/anomalyco/blood" target="_blank" rel="noreferrer">Blood</a> programming language.</span>
+<span class="spacer"></span>
+<span>blood is early pre-alpha. everything here will change.</span>
+</div></footer>
+</body></html>
+"""
+    "<!doctype html>\n${doc.as_str()}"
+}
+
+/// One package card (grids on home, search, bundled).
+pub fn card_html(c: Card) -> html.Html {
+    let href = pkg_href(c.owner, c.repo, c.dir)
+    let owner_label = if c.bundled { "toolchain" } else { "${c.owner}/${c.repo}" }
+    let stars = if c.bundled { html.Html.raw_trusted("") } else {
+        html"""
+<span class="stars">★ ${fmt_commas(c.stars)}</span>
+"""
+    }
+    let summary = if c.summary == "" { "No description yet." } else { c.summary.clone() }
+    let meta: Vec<html.Html> = []
+    if c.bundled {
+        meta.push(html"""
+<span class="tag-bundled">bundled</span>
+""")
+    }
+    if c.caps.len() == 0 {
+        meta.push(html"""
+<span class="cap pure">pure</span>
+""")
+    } else {
+        let shown: u64 = 0
+        for cap in c.caps {
+            if shown >= 4 {
+                break
+            }
+            meta.push(html"""
+<span class="cap">${cap}</span>
+""")
+            shown += 1
+        }
+        if c.caps.len() > 4 {
+            meta.push(html"""
+<span class="cap neutral">+${c.caps.len() - 4}</span>
+""")
+        }
+    }
+    if c.has_ffi {
+        meta.push(html"""
+<span class="cap neutral">ffi</span>
+""")
+    }
+    if c.latest_tag != "" && !c.bundled {
+        meta.push(html"""
+<span class="cap neutral">${c.latest_tag}</span>
+""")
+    }
+    let metas = html.join(meta, html.Html.raw_trusted(""))
+    html"""
+<a class="card" href="${href}">
+<div class="top"><span class="name">${c.name}</span><span class="owner">${owner_label}</span>${stars}</div>
+<div class="summary">${summary}</div>
+<div class="meta">${metas}</div>
+</a>
+"""
+}
+
+pub fn cards_grid(cards: Vec<Card>) -> html.Html {
+    let frags: Vec<html.Html> = []
+    for c in cards {
+        frags.push(card_html(c))
+    }
+    html.join(frags, html.Html.raw_trusted("\n"))
+}
+
+/// Home page.
+pub fn home_page(stats: SiteStats, top: Vec<Card>, recent: Vec<Card>) -> str {
+    let ld = "{\"@context\":\"https://schema.org\",\"@type\":\"WebSite\",\"name\":\"bloodbank\",\"url\":\"https://bloodbank.sh/\",\"description\":\"The unofficial package index for the Blood programming language.\",\"potentialAction\":{\"@type\":\"SearchAction\",\"target\":{\"@type\":\"EntryPoint\",\"urlTemplate\":\"https://bloodbank.sh/search?q={q}\"},\"query-input\":\"required name=q\"}}"
+    let head_seo = seo_head(
+        "bloodbank — the Blood package index",
+        "Search ${std.text.show(stats.packages)} packages for the Blood programming language: community libraries, toolchain packages, capability requirements, and install commands.",
+        "$BASE_URL/", "")
+    let head = html"""
+${head_seo}
+${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld</script>")}
+"""
+    let drop = html.Html.raw_trusted(DROP_SVG.clone())
+    let lines_stat = if stats.blood_lines > 0 {
+        html"""
+<span><b>${fmt_commas(stats.blood_lines)}</b> lines of blood</span>
+"""
+    } else {
+        html.Html.raw_trusted("")
+    }
+    let body = html"""
+<div class="hero"><div class="wrap">
+<h1>${drop} bloodbank</h1>
+<p class="sub">a <span class="stamp">stupidly complete</span> index of packages for a <span class="stamp">stupidly fast</span> language. every <code>package.blood</code> on github, with the <span class="stamp">capabilities</span> each package asks for — so you know what you're letting in.</p>
+<p class="note"><em>unofficial.</em> blood is early pre-alpha; everything here will change.</p>
+<form action="/search" method="get"><input type="search" name="q" placeholder="search ${std.text.show(stats.packages)} packages — try “http”, “ui”, “jwt”…" aria-label="Search packages"></form>
+<div class="stats">
+<span><b>${std.text.show(stats.packages)}</b> packages</span>
+<span><b>${std.text.show(stats.repos)}</b> community repos</span>
+<span><b>${std.text.show(stats.bundled)}</b> bundled with the toolchain</span>
+${lines_stat}
+</div>
+</div></div>
+<section class="band"><div class="wrap"><h2>Popular in the community</h2><div class="grid">
+${cards_grid(top)}
+</div></div></section>
+<section class="band"><div class="wrap"><h2>Freshly pushed</h2><div class="grid">
+${cards_grid(recent)}
+</div></div></section>
+<section class="band"><div class="wrap"><h2>Ships with the toolchain <a href="/bundled">see all ${std.text.show(stats.bundled)} →</a></h2></div></section>
+"""
+    layout(head, body, true)
+}
+
+/// Search results page.
+pub fn search_results_page(q: str, results: Vec<Card>) -> str {
+    let title = if q == "" { "search · bloodbank" } else { "$q — search · bloodbank" }
+    let head = seo_head(title, "Search packages for the Blood programming language.", "", "")
+    let n = results.len()
+    let heading = if q == "" {
+        html"<h1>Search</h1>"
+    } else {
+        let plural = if n == 1 { "result" } else { "results" }
+        html"""
+<h1>${n} ${plural} for <em>${q}</em></h1>
+"""
+    }
+    let content = if q != "" && n == 0 {
+        html"""
+<p class="empty">Nothing matched. The index refreshes periodically — a brand-new package may not be in yet.</p>
+"""
+    } else {
+        html"""
+<div class="grid">
+${cards_grid(results)}
+</div>
+"""
+    }
+    let body = html"""
+<div class="results"><div class="wrap">
+${heading}
+${content}
+</div></div>
+"""
+    layout(head, body, false)
+}
+
+/// Bundled (toolchain) packages page.
+pub fn bundled_page(packages: Vec<Card>) -> str {
+    let head = seo_head(
+        "toolchain packages · bloodbank",
+        "Every package that ships with the Blood toolchain — http, sql, ui, grpc and friends — depend on them by bare name.",
+        "$BASE_URL/bundled", "")
+    let body = html"""
+<div class="results"><div class="wrap">
+<h1>Packages bundled with the Blood toolchain</h1>
+<p style="color: var(--text-dim); margin: -10px 0 24px; font-size: 14px;">These ship in <code>anomalyco/blood</code> itself — depend on them with <code>Dep { name: "…" }</code>, no source needed.</p>
+<div class="grid">
+${cards_grid(packages)}
+</div>
+</div></div>
+"""
+    layout(head, body, false)
+}
+
+/// Error page (404/500).
+pub fn error_page(status: u32, msg: str) -> str {
+    let head = seo_head("${std.text.show(status)} · bloodbank", "bloodbank error page", "", "")
+    let m = if status == 404 {
+        "nothing here. the package may not be indexed yet — the index refreshes on a schedule."
+    } else if msg == "" {
+        "something went wrong."
+    } else {
+        msg.clone()
+    }
+    let body = html"""
+<div class="results"><div class="wrap err-wrap">
+<h1 class="code">${std.text.show(status)}</h1>
+<p class="msg">${m}</p>
+<p><a class="back" href="/">← back to the index</a></p>
+</div></div>
+"""
+    layout(head, body, false)
+}
+
+test "fmt_commas groups digits" {
+    assert fmt_commas(0) == "0"
+    assert fmt_commas(999) == "999"
+    assert fmt_commas(1000) == "1,000"
+    assert fmt_commas(28193039) == "28,193,039"
+}
+
+test "card escapes content" {
+    let c = Card {
+        owner: "o", repo: "r", dir: "", name: "<b>x</b>", summary: "a & b",
+        caps: [], has_ffi: false, bundled: false, stars: 5,
+        latest_tag: "", pushed_at: "",
+    }
+    let h = card_html(c).as_str()
+    assert h.contains("&lt;b&gt;x&lt;/b&gt;")
+    assert h.contains("a &amp; b")
+    assert h.contains("pure")
+}
