@@ -4,6 +4,22 @@
 
 import { runCrawl } from '#lib/server/crawl.ts';
 import { building } from '$app/env';
+import type { Handle } from '@sveltejs/kit/hooks';
+
+// Canonical host: 301 known aliases to bloodbank.sh so search engines see
+// one copy of every page. Unknown hosts (health checks, internal) pass through.
+const ALIASES = new Set(['www.bloodbank.sh', 'bloodbank.joedesigns.com']);
+
+export const handle: Handle = async ({ event, resolve }) => {
+	const host = event.request.headers.get('host')?.toLowerCase();
+	if (host && ALIASES.has(host)) {
+		return new Response(null, {
+			status: 301,
+			headers: { location: `https://bloodbank.sh${event.url.pathname}${event.url.search}` }
+		});
+	}
+	return resolve(event);
+};
 
 const hours = Number(process.env.CRAWL_INTERVAL_HOURS ?? 0);
 const token = process.env.GITHUB_TOKEN;

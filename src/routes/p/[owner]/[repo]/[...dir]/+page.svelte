@@ -9,6 +9,40 @@
 		return p.dir ? `# monorepo package — add the repo, then depend on "${p.name}"\nblood pkg add ${spec}` : `blood pkg add ${spec}`;
 	});
 
+	const pageUrl = $derived(
+		`https://bloodbank.sh/p/${p.owner}/${p.repo}${p.dir ? '/' + p.dir : ''}`
+	);
+	const badgePath = $derived(`/badge/${p.owner}/${p.repo}${p.dir ? '/' + p.dir : ''}.svg`);
+	const badgeSnippet = $derived(
+		`[![blood pkg](https://bloodbank.sh${badgePath})](${pageUrl})`
+	);
+
+	const jsonLd = $derived(
+		JSON.stringify([
+			{
+				'@context': 'https://schema.org',
+				'@type': 'SoftwareSourceCode',
+				name: p.name,
+				description: p.summary || undefined,
+				url: pageUrl,
+				codeRepository: `https://github.com/${p.fullName}`,
+				programmingLanguage: { '@type': 'ComputerLanguage', name: 'Blood' },
+				license: p.license ? `https://spdx.org/licenses/${p.license}` : undefined,
+				version: p.latestTag ?? undefined,
+				dateModified: p.pushedAt ?? undefined
+			},
+			{
+				'@context': 'https://schema.org',
+				'@type': 'BreadcrumbList',
+				itemListElement: [
+					{ '@type': 'ListItem', position: 1, name: 'bloodbank', item: 'https://bloodbank.sh/' },
+					{ '@type': 'ListItem', position: 2, name: p.fullName, item: pageUrl },
+					...(p.dir ? [{ '@type': 'ListItem', position: 3, name: p.name, item: pageUrl }] : [])
+				]
+			}
+		])
+	);
+
 	function timeAgo(iso: string | null): string {
 		if (!iso) return '—';
 		const days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
@@ -27,6 +61,10 @@
 	url="https://bloodbank.sh/p/{p.owner}/{p.repo}{p.dir ? '/' + p.dir : ''}"
 	image="https://bloodbank.sh/og/p/{p.owner}/{p.repo}{p.dir ? '/' + p.dir : ''}"
 />
+
+<svelte:head>
+	{@html `<script type="application/ld+json">${jsonLd}</script>`}
+</svelte:head>
 
 <div class="pkg-head">
 	<div class="wrap">
@@ -141,6 +179,15 @@
 					<p style="font-size:13px; color:var(--text-dim); margin:8px 0 0;">{p.repoDescription}</p>
 				{/if}
 			</div>
+			{#if !p.bundled}
+				<div class="box">
+					<h4>Badge</h4>
+					<img src={badgePath} alt="blood pkg badge" height="20" style="margin-bottom:8px;" />
+					<pre
+						class="snippet"
+						style="font-size:11px; margin:0; white-space:pre-wrap; word-break:break-all;">{badgeSnippet}</pre>
+				</div>
+			{/if}
 			{#if !p.bundled}
 				<div class="box" style="border-color: rgba(229,72,77,.25);">
 					<h4 style="color: var(--blood);">Pre-alpha</h4>
