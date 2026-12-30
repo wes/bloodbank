@@ -95,6 +95,14 @@
 			<h3>Install</h3>
 			<pre class="snippet">{installSnippet}</pre>
 
+			{#if data.apiCount > 0}
+				<p class="api-link">
+					<a href="/docs/{p.owner}/{p.repo}{p.dir ? '/' + p.dir : ''}"
+						>API documentation ▸ {data.apiCount} public items</a
+					>
+				</p>
+			{/if}
+
 			{#if p.doc}
 				<h3>About</h3>
 				<div class="doc-block">{p.doc}</div>

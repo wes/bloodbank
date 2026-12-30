@@ -18,7 +18,7 @@ const CARD_SELECT = `
 	SELECT p.name, p.summary, p.caps, p.has_ffi, p.bundled, p.dir,
 	       r.owner, r.name AS repo, r.stars, r.latest_tag, r.pushed_at
 	FROM packages p JOIN repos r ON r.id = p.repo_id
-	WHERE p.name IS NOT NULL`;
+	WHERE p.name IS NOT NULL AND r.mirror = 0`;
 
 function toCard(rowU: unknown): PackageCard {
 	const row = rowU as Record<string, unknown>;
@@ -40,10 +40,12 @@ function toCard(rowU: unknown): PackageCard {
 export function stats() {
 	return db
 		.prepare(
-			`SELECT (SELECT count(*) FROM packages WHERE name IS NOT NULL) AS packages,
-			        (SELECT count(DISTINCT repo_id) FROM packages WHERE bundled = 0) AS repos,
+			`SELECT (SELECT count(*) FROM packages p JOIN repos r ON r.id = p.repo_id
+			         WHERE p.name IS NOT NULL AND r.mirror = 0) AS packages,
+			        (SELECT count(DISTINCT p.repo_id) FROM packages p JOIN repos r ON r.id = p.repo_id
+			         WHERE p.bundled = 0 AND r.mirror = 0) AS repos,
 			        (SELECT count(*) FROM packages WHERE bundled = 1) AS bundled,
-			        (SELECT coalesce(sum(loc), 0) FROM repos) AS bloodLines`
+			        (SELECT coalesce(sum(loc), 0) FROM repos WHERE mirror = 0) AS bloodLines`
 		)
 		.get() as { packages: number; repos: number; bundled: number; bloodLines: number };
 }
@@ -57,7 +59,7 @@ const REP_SELECT = `
 		SELECT *, ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY length(dir), dir) AS rn
 		FROM packages WHERE name IS NOT NULL AND bundled = 0
 	) p JOIN repos r ON r.id = p.repo_id
-	WHERE p.rn = 1`;
+	WHERE p.rn = 1 AND r.mirror = 0`;
 
 export function topCommunity(limit = 12): PackageCard[] {
 	return db
@@ -113,7 +115,7 @@ export function getPackage(owner: string, repo: string, dir: string) {
 			`SELECT p.*, r.owner, r.name AS repo, r.full_name, r.description, r.stars,
 			        r.license, r.default_branch, r.latest_tag, r.pushed_at
 			 FROM packages p JOIN repos r ON r.id = p.repo_id
-			 WHERE r.owner = ? AND r.name = ? AND p.dir = ?`
+			 WHERE r.owner = ? AND r.name = ? AND p.dir = ? AND r.mirror = 0`
 		)
 		.get(owner, repo, dir) as (PackageRow & RepoRow & { repo: string }) | undefined;
 	if (!row) return null;
@@ -142,6 +144,52 @@ export function dependents(name: string, fullRepoName: string, ownPkgId: number)
 		)
 		.all(ownPkgId, `%"name":"${name}"%`, `%github:${fullRepoName}%`)
 		.map(toCard);
+}
+
+export interface ApiItem {
+	file: string;
+	kind: string;
+	name: string;
+	signature: string;
+	doc: string | null;
+}
+
+export function apiItems(packageId: number): ApiItem[] {
+	return db
+		.prepare(
+			`SELECT file, kind, name, signature, doc FROM api_items
+			 WHERE package_id = ? ORDER BY file, id`
+		)
+		.all(packageId) as ApiItem[];
+}
+
+export function apiCount(packageId: number): number {
+	const row = db
+		.prepare(`SELECT count(*) AS n FROM api_items WHERE package_id = ?`)
+		.get(packageId) as { n: number };
+	return row.n;
+}
+
+/** Packages that have documented API items, for the /docs landing page. */
+export function apiOverview(limit = 300): (PackageCard & { apiCount: number })[] {
+	return db
+		.prepare(
+			`SELECT p.name, p.summary, p.caps, p.has_ffi, p.bundled, p.dir,
+			        r.owner, r.name AS repo, r.stars, r.latest_tag, r.pushed_at,
+			        count(a.id) AS api_count
+			 FROM api_items a
+			 JOIN packages p ON p.id = a.package_id
+			 JOIN repos r ON r.id = p.repo_id
+			 WHERE p.name IS NOT NULL AND r.mirror = 0
+			 GROUP BY a.package_id
+			 ORDER BY p.bundled DESC, r.stars DESC, p.name
+			 LIMIT ?`
+		)
+		.all(limit)
+		.map((row) => ({
+			...toCard(row),
+			apiCount: (row as Record<string, unknown>).api_count as number
+		}));
 }
 
 /** Resolve a bundled dep name (e.g. "ui.doc" → the pkg/ui.doc or base "ui") to a link dir, if indexed. */

@@ -9,7 +9,7 @@ export const GET: RequestHandler = () => {
 			`SELECT p.name, p.summary, p.dir, p.caps, p.deps, p.has_ffi, p.bundled,
 			        r.full_name, r.stars, r.license, r.latest_tag, r.pushed_at
 			 FROM packages p JOIN repos r ON r.id = p.repo_id
-			 WHERE p.name IS NOT NULL
+			 WHERE p.name IS NOT NULL AND r.mirror = 0
 			 ORDER BY r.stars DESC, p.name`
 		)
 		.all() as Record<string, unknown>[];

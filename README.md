@@ -1,39 +1,67 @@
 # 🩸 bloodbank
 
-**Live at [bloodbank.sh](https://bloodbank.sh)**
+**Live at [bloodbank.sh](https://bloodbank.sh)** — the unofficial package index for the
+[Blood programming language](https://blood-lang.org).
 
-An unofficial package index for the [Blood programming language](https://blood-lang.org) —
-every `package.blood` on GitHub, indexed and searchable, with the **capabilities** each
-package requests (`caps: [.Fs, .Net, …]`) surfaced front and center.
+Blood has no central registry: dependencies are declared as `github:owner/repo@tag`.
+bloodbank fills the discovery gap by indexing every `package.blood` manifest on GitHub
+and putting Blood's **capability system** front and center — each package page shows
+exactly what a package is allowed to touch (`caps: [.Fs, .Net, .Process, …]`) before
+you depend on it, enforced by the compiler, not by trust.
 
-Blood has no central registry yet (packages are added as `github:owner/repo@tag`), so
-discovery is the gap this fills.
+## What it does
 
-## Status
-
-- ✅ **Index**: crawler + search + package pages (this repo, working)
-- 🚧 **Playground**: compile-to-WASM sandbox, planned
-- 🚧 **Docs**: rendered documentation per package, planned
+- **Index & search** — full-text search over every package on GitHub, with
+  one-command install snippets, dependencies, dependents, and manifests.
+- **API docs** ([bloodbank.sh/docs](https://bloodbank.sh/docs)) — auto-generated from
+  each package's sources: every `pub` declaration with its `///` doc comments and full
+  signatures, *including* `needs { … } fails { … }` effect clauses.
+- **Capability surfacing** — pure packages (no caps) get called out; FFI is flagged;
+  toolchain mirrors are detected and excluded from the index.
+- **README badges** — `https://bloodbank.sh/badge/{owner}/{repo}[/{dir}].svg`
+- **Open data** — the whole index as [JSON](https://bloodbank.sh/packages.json)
+  (CORS-enabled), an [RSS feed](https://bloodbank.sh/feed.xml) of fresh packages,
+  and [llms.txt](https://bloodbank.sh/llms.txt) for AI assistants.
+- **Dynamic OG cards** — per-package share images rendered server-side (SVG → resvg).
+- **Playground** — runs real `blood run` server-side, sandboxed by Blood's own
+  capability checks plus process isolation (currently behind a feature flag).
 
 ## How it works
 
-- `scripts/crawl.ts` finds every `package.blood` on GitHub (via the `gh` CLI), parses the
-  manifests with a tolerant extractor (`src/lib/manifest.ts` — Blood is pre-alpha, syntax
-  drifts), and upserts repos + packages into SQLite (`data/bloodbank.db`), then rebuilds
-  the FTS5 search index.
-- The site is SvelteKit v3 + better-sqlite3, server-rendered.
-- Packages from `anomalyco/blood` itself are flagged **bundled** (they ship with the
-  toolchain and are depended on by bare name); forks are skipped.
+```
+GitHub code search ──► crawler ──► SQLite (FTS5) ──► SvelteKit SSR
+     filename:package.blood         │
+     + git trees + raw sources      ├── manifest parser (package.blood is a Blood struct literal)
+                                    ├── API extractor (pub decls + /// docs, needs/fails kept)
+                                    ├── lines-of-Blood counter (cached by pushed_at)
+                                    └── mirror detection (bundled-name overlap ≥ 10 ⇒ excluded)
+```
 
-## Develop
+- **Stack**: SvelteKit (Svelte 5) · better-sqlite3 with contentless FTS5 · adapter-node · Docker.
+- **Crawler** (`src/lib/server/crawl.ts`): finds every `package.blood` via GitHub code
+  search, parses manifests tolerantly (they're Blood struct literals, not JSON), then
+  scans each repo's `.blood` sources once per push for line counts and public API items.
+  Runs on a schedule in production (`CRAWL_INTERVAL_HOURS`) or locally via `npm run crawl`.
+- **No build-time data**: the site reads SQLite at request time; the crawler writes it.
+
+## Running locally
 
 ```sh
 npm install
-npm run crawl   # needs an authenticated `gh` CLI
+npm run crawl   # needs the GitHub CLI (`gh auth login`) or GITHUB_TOKEN
 npm run dev
 ```
 
-## Notes
+| Env var | Purpose |
+| --- | --- |
+| `BLOODBANK_DATA` | Directory for `bloodbank.db` (default `./data`) |
+| `GITHUB_TOKEN` + `CRAWL_INTERVAL_HOURS` | Enable the scheduled recrawl |
+| `PLAYGROUND_ENABLED=1` | Enable `/playground` and `/api/run` (needs the Blood toolchain + clang 16+) |
+| `BLOOD_BIN`, `BLOOD_CC` | Paths for the playground's compiler invocation |
 
-Blood is early pre-alpha with no backward compatibility before 1.0; this index and its
-manifest parser will chase the language. Not affiliated with Anomaly.
+## Status
+
+Unofficial, and Blood is early pre-alpha — expect everything (here and upstream) to
+change. Not affiliated with [Anomaly](https://anomaly.co).
+
+MIT © Wes

@@ -37,17 +37,92 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const MAX_BLOOD_FILE = 2 * 1024 * 1024; // skip generated monsters
 
+// Bump to force a source rescan (line counts + API extraction) on the next crawl.
+export const SCAN_VERSION = 3;
+
 function countLines(text: string): number {
 	if (!text.length) return 0;
 	return text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
 }
 
-/** Count lines across all *.blood files in a repo: one tree call, then raw fetches. */
-async function countBloodLines(
+export interface ExtractedItem {
+	kind: string;
+	name: string;
+	signature: string;
+	doc: string;
+}
+
+/** Cut a declaration at its body brace, keeping `needs { … }` / `fails { … }` clauses. */
+function trimBody(sig: string): { sig: string; sawBody: boolean } {
+	let i = 0;
+	while (i < sig.length) {
+		if (sig[i] === '{') {
+			const before = sig.slice(0, i).trimEnd();
+			if (/\b(needs|fails)$/.test(before)) {
+				let depth = 1;
+				let j = i + 1;
+				while (j < sig.length && depth > 0) {
+					if (sig[j] === '{') depth++;
+					else if (sig[j] === '}') depth--;
+					j++;
+				}
+				if (depth > 0) return { sig: sig.trim(), sawBody: false }; // clause continues next line
+				i = j;
+				continue;
+			}
+			return { sig: sig.slice(0, i).trim(), sawBody: true };
+		}
+		i++;
+	}
+	return { sig: sig.trim(), sawBody: false };
+}
+
+/** Pull public API declarations (+ their /// docs) out of a Blood source file. */
+export function extractApi(text: string): ExtractedItem[] {
+	const DECL = /^\s*pub\s+(fn|struct|enum|trait|type|const|union)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+	const lines = text.split('\n');
+	const items: ExtractedItem[] = [];
+	let docBuf: string[] = [];
+	for (let i = 0; i < lines.length && items.length < 500; i++) {
+		const line = lines[i];
+		const dm = line.match(/^\s*\/\/\/ ?(.*)$/);
+		if (dm) {
+			docBuf.push(dm[1]);
+			continue;
+		}
+		const m = line.match(DECL);
+		if (m) {
+			// Signature: this line, continued while it hasn't opened a body.
+			let sig = line.trim();
+			let j = i;
+			let cut = trimBody(sig);
+			while (!cut.sawBody && !/;\s*$/.test(sig) && j + 1 < lines.length && j - i < 8) {
+				const nxt = lines[++j].trim();
+				if (!nxt) break;
+				sig += ' ' + nxt;
+				cut = trimBody(sig);
+			}
+			sig = cut.sig.replace(/;$/, '').replace(/\s+/g, ' ').trim();
+			items.push({
+				kind: m[1],
+				name: m[2],
+				signature: sig.slice(0, 400),
+				doc: docBuf.join('\n').trim().slice(0, 4000)
+			});
+			docBuf = [];
+		} else if (line.trim() !== '') {
+			docBuf = [];
+		}
+	}
+	return items;
+}
+
+/** Scan all *.blood files in a repo: line counts + API extraction. One tree call, then raw fetches. */
+async function scanBloodSources(
 	token: string,
 	fullName: string,
 	branch: string
-): Promise<{ loc: number; files: number }> {
+): Promise<{ loc: number; files: number; apis: { file: string; items: ExtractedItem[] }[] }> {
 	const tree = (await gh(
 		token,
 		`/repos/${fullName}/git/trees/${encodeURIComponent(branch)}?recursive=1`
@@ -57,6 +132,7 @@ async function countBloodLines(
 	);
 	let loc = 0;
 	let files = 0;
+	const apis: { file: string; items: ExtractedItem[] }[] = [];
 	const queue = [...blobs];
 	const worker = async () => {
 		for (let b = queue.shift(); b; b = queue.shift()) {
@@ -65,12 +141,15 @@ async function countBloodLines(
 				{ headers: { 'user-agent': 'bloodbank-crawler' } }
 			);
 			if (!res.ok) continue;
-			loc += countLines(await res.text());
+			const text = await res.text();
+			loc += countLines(text);
 			files++;
+			const items = extractApi(text);
+			if (items.length > 0) apis.push({ file: b.path, items });
 		}
 	};
 	await Promise.all(Array.from({ length: 8 }, worker));
-	return { loc, files };
+	return { loc, files, apis };
 }
 
 async function searchHits(token: string): Promise<Hit[]> {
@@ -99,10 +178,54 @@ const upsertRepo = db.prepare(`
 	RETURNING id
 `);
 
-const getLocState = db.prepare(`SELECT loc, loc_pushed_at FROM repos WHERE id = ?`);
-const setLoc = db.prepare(
-	`UPDATE repos SET loc = ?, blood_files = ?, loc_pushed_at = ? WHERE id = ?`
+const getLocState = db.prepare(
+	`SELECT loc, loc_pushed_at, mirror, scan_version FROM repos WHERE id = ?`
 );
+const setLoc = db.prepare(
+	`UPDATE repos SET loc = ?, blood_files = ?, loc_pushed_at = ?, scan_version = ? WHERE id = ?`
+);
+const delApiForRepo = db.prepare(
+	`DELETE FROM api_items WHERE package_id IN (SELECT id FROM packages WHERE repo_id = ?)`
+);
+const insApi = db.prepare(
+	`INSERT INTO api_items (package_id, file, kind, name, signature, doc) VALUES (?, ?, ?, ?, ?, ?)`
+);
+const pkgDirsForRepo = db.prepare(
+	`SELECT id, dir FROM packages WHERE repo_id = ? AND name IS NOT NULL`
+);
+
+/** Assign scanned API items to the repo's packages by longest matching dir prefix. */
+const storeApis = db.transaction(
+	(repoId: number, apis: { file: string; items: ExtractedItem[] }[]) => {
+		delApiForRepo.run(repoId);
+		const pkgs = (pkgDirsForRepo.all(repoId) as { id: number; dir: string }[]).sort(
+			(a, b) => b.dir.length - a.dir.length
+		);
+		let stored = 0;
+		for (const { file, items } of apis) {
+			const owner = pkgs.find((p) => p.dir === '' || file.startsWith(p.dir + '/'));
+			if (!owner) continue;
+			for (const it of items) {
+				insApi.run(owner.id, file, it.kind, it.name, it.signature, it.doc || null);
+				stored++;
+			}
+		}
+		return stored;
+	}
+);
+
+/** Toolchain mirrors: a repo (other than anomalyco/blood) whose packages
+ * heavily overlap bundled package names is a copy, not an ecosystem entry. */
+function markMirrors() {
+	db.exec(`
+		UPDATE repos SET mirror = CASE
+			WHEN full_name <> 'anomalyco/blood' AND (
+				SELECT count(*) FROM packages p
+				WHERE p.repo_id = repos.id
+				  AND p.name IN (SELECT name FROM packages WHERE bundled = 1)
+			) >= 10 THEN 1 ELSE 0 END
+	`);
+}
 
 const upsertPkg = db.prepare(`
 	INSERT INTO packages (repo_id, path, dir, name, doc, summary, caps, test_caps, deps, test_deps, has_ffi, bundled, raw)
@@ -155,18 +278,22 @@ export async function runCrawl(token: string, log: (msg: string) => void = conso
 			const locState = getLocState.get(repoId) as {
 				loc: number | null;
 				loc_pushed_at: string | null;
+				mirror: number;
+				scan_version: number;
 			};
-			if (locState.loc === null || locState.loc_pushed_at !== (meta.pushed_at ?? null)) {
+			let scanned: Awaited<ReturnType<typeof scanBloodSources>> | null = null;
+			const needsScan =
+				locState.mirror !== 1 &&
+				(locState.loc === null ||
+					locState.loc_pushed_at !== (meta.pushed_at ?? null) ||
+					locState.scan_version !== SCAN_VERSION);
+			if (needsScan) {
 				try {
-					const { loc, files } = await countBloodLines(
-						token,
-						fullName,
-						meta.default_branch ?? 'main'
-					);
-					setLoc.run(loc, files, meta.pushed_at ?? null, repoId);
-					log(`  loc: ${loc} lines across ${files} .blood files`);
+					scanned = await scanBloodSources(token, fullName, meta.default_branch ?? 'main');
+					setLoc.run(scanned.loc, scanned.files, meta.pushed_at ?? null, SCAN_VERSION, repoId);
+					log(`  loc: ${scanned.loc} lines across ${scanned.files} .blood files`);
 				} catch (e) {
-					log(`  ! loc ${fullName}: ${(e as Error).message.slice(0, 120)}`);
+					log(`  ! scan ${fullName}: ${(e as Error).message.slice(0, 120)}`);
 				}
 			}
 
@@ -199,6 +326,10 @@ export async function runCrawl(token: string, log: (msg: string) => void = conso
 				}
 				await sleep(120);
 			}
+			if (scanned && scanned.apis.length > 0) {
+				const stored = storeApis(repoId, scanned.apis);
+				if (stored > 0) log(`  api: ${stored} public items`);
+			}
 			log(`✓ ${fullName} (${paths.length})`);
 		} catch (e) {
 			log(`! ${fullName}: ${(e as Error).message.slice(0, 120)}`);
@@ -206,6 +337,7 @@ export async function runCrawl(token: string, log: (msg: string) => void = conso
 		await sleep(200);
 	}
 
+	markMirrors();
 	rebuildFts();
 	const counts = db
 		.prepare(

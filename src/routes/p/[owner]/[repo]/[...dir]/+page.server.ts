@@ -1,5 +1,11 @@
 import { error } from '@sveltejs/kit';
-import { getPackage, siblingPackages, bundledDirFor, dependents } from '#lib/server/queries.ts';
+import {
+	getPackage,
+	siblingPackages,
+	bundledDirFor,
+	dependents,
+	apiCount
+} from '#lib/server/queries.ts';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = ({ params }) => {
@@ -40,6 +46,7 @@ export const load: PageServerLoad = ({ params }) => {
 			repoDescription: pkg.description
 		},
 		depLinks,
+		apiCount: apiCount(pkg.id),
 		siblings: siblingPackages(params.owner, params.repo, dir).slice(0, 8),
 		usedBy: pkg.name ? dependents(pkg.name, pkg.full_name, pkg.id) : []
 	};

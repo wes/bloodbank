@@ -47,9 +47,30 @@ CREATE VIRTUAL TABLE IF NOT EXISTS packages_fts USING fts5(
 );
 `);
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS api_items (
+  id INTEGER PRIMARY KEY,
+  package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+  file TEXT NOT NULL,              -- path of the .blood source within the repo
+  kind TEXT NOT NULL,              -- fn | struct | enum | trait | type | const | union
+  name TEXT NOT NULL,
+  signature TEXT NOT NULL,
+  doc TEXT
+);
+CREATE INDEX IF NOT EXISTS api_items_pkg ON api_items(package_id);
+`);
+
 // Migrations: lines-of-Blood counts per repo (loc_pushed_at caches which
 // commit state the count reflects, so unchanged repos are not recounted).
-for (const col of ['loc INTEGER', 'blood_files INTEGER', 'loc_pushed_at TEXT']) {
+// mirror: wholesale copies of the toolchain repo, excluded from the index.
+// scan_version: bump SCAN_VERSION in crawl.ts to force a source rescan.
+for (const col of [
+	'loc INTEGER',
+	'blood_files INTEGER',
+	'loc_pushed_at TEXT',
+	'mirror INTEGER DEFAULT 0',
+	'scan_version INTEGER DEFAULT 0'
+]) {
 	try {
 		db.exec(`ALTER TABLE repos ADD COLUMN ${col}`);
 	} catch {
@@ -72,6 +93,8 @@ export interface RepoRow {
 	loc: number | null;
 	blood_files: number | null;
 	loc_pushed_at: string | null;
+	mirror: number;
+	scan_version: number;
 }
 
 export interface PackageRow {
@@ -96,7 +119,8 @@ export function rebuildFts() {
 	const rows = db
 		.prepare(
 			`SELECT p.id, p.name, p.summary, r.owner, r.name AS repo
-			 FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL`
+			 FROM packages p JOIN repos r ON r.id = p.repo_id
+			 WHERE p.name IS NOT NULL AND r.mirror = 0`
 		)
 		.all() as { id: number; name: string; summary: string; owner: string; repo: string }[];
 	const ins = db.prepare(

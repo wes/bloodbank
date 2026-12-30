@@ -679,3 +679,15 @@ code {
 		font-size: 12px;
 	}
 }
+
+.api-link {
+	margin: -6px 0 22px;
+}
+.api-link a {
+	color: var(--red-hot);
+	font-size: 13.5px;
+	letter-spacing: 0.04em;
+}
+.api-link a:hover {
+	text-decoration: underline;
+}

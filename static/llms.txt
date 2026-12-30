@@ -12,6 +12,10 @@
 - Package page: https://bloodbank.sh/p/{owner}/{repo}[/{dir}] — summary, install
   command (`blood pkg add github:owner/repo@tag`), capabilities, dependencies,
   dependents, manifest.
+- API docs: https://bloodbank.sh/docs/{owner}/{repo}[/{dir}] — public `pub`
+  declarations with signatures (including `needs`/`fails` capability clauses)
+  and `///` doc comments, extracted from the package's Blood sources.
+  Index of all documented packages: https://bloodbank.sh/docs
 - Search: https://bloodbank.sh/search?q={query}
 - Packages bundled with the toolchain: https://bloodbank.sh/bundled
 
