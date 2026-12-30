@@ -1,0 +1,44 @@
+{
+	"/": [
+		"src/routes/+page.server.ts"
+	],
+	"/api/run": [
+		"src/routes/api/run/+server.ts"
+	],
+	"/badge/[owner]/[repo]/[...dir]": [
+		"src/routes/badge/[owner]/[repo]/[...dir]/+server.ts"
+	],
+	"/bundled": [
+		"src/routes/bundled/+page.server.ts"
+	],
+	"/docs": [
+		"src/routes/docs/+page.server.ts"
+	],
+	"/docs/[owner]/[repo]/[...dir]": [
+		"src/routes/docs/[owner]/[repo]/[...dir]/+page.server.ts"
+	],
+	"/feed.xml": [
+		"src/routes/feed.xml/+server.ts"
+	],
+	"/og.png": [
+		"src/routes/og.png/+server.ts"
+	],
+	"/og/p/[owner]/[repo]/[...dir]": [
+		"src/routes/og/p/[owner]/[repo]/[...dir]/+server.ts"
+	],
+	"/packages.json": [
+		"src/routes/packages.json/+server.ts"
+	],
+	"/playground": [
+		"src/routes/playground/+page.server.ts"
+	],
+	"/p/[owner]/[repo]/[...dir]": [
+		"src/routes/p/[owner]/[repo]/[...dir]/+page.server.ts"
+	],
+	"/search": [
+		"src/routes/search/+page.server.ts"
+	],
+	"/sitemap.xml": [
+		"src/routes/sitemap.xml/+server.ts"
+	]
+}

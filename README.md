@@ -43,8 +43,8 @@ GitHub code search ──► crawler ──► SQLite (FTS5) ──► HTTP serv
   (pkg/http), the HTML templating (pkg/html's injection-safe interpolators), and the
   OG card renderer (text.font glyph outlines → pkg/svg rasterizer → pkg/image PNG).
   One 6 MB static binary serves the whole site. A site about Blood packages should
-  eat its own dog food; the earlier SvelteKit implementation it replaced is still in
-  `src/` for comparison (`Dockerfile.node` builds it).
+  eat its own dog food — there is no JavaScript, no Node, no framework left in the
+  repo.
 - **Crawler** (`crawler/`): finds every `package.blood` via GitHub code search
   (`gh api`, same transport as anomalyco/blood-watch), parses manifests tolerantly
   (they're Blood struct literals, not JSON), then scans each repo's `.blood` sources
@@ -56,17 +56,14 @@ GitHub code search ──► crawler ──► SQLite (FTS5) ──► HTTP serv
 ## Running locally
 
 ```sh
-npm install
-npm run crawl   # needs the GitHub CLI (`gh auth login`) or GITHUB_TOKEN
-npm run dev
+cd crawler
+blood build --release -o bloodbank          # needs the Blood toolchain (v0.0.28+)
+./bloodbank crawl ../data/bloodbank.db      # needs the GitHub CLI (`gh auth login`)
+./bloodbank serve ../data/bloodbank.db 4180 static
 ```
 
-| Env var | Purpose |
-| --- | --- |
-| `BLOODBANK_DATA` | Directory for `bloodbank.db` (default `./data`) |
-| `GITHUB_TOKEN` + `CRAWL_INTERVAL_HOURS` | Enable the scheduled recrawl |
-| `PLAYGROUND_ENABLED=1` | Enable `/playground` and `/api/run` (needs the Blood toolchain + clang 16+) |
-| `BLOOD_BIN`, `BLOOD_CC` | Paths for the playground's compiler invocation |
+`serve` takes the database path, a port, and the static-assets directory — no
+environment variables, no config files.
 
 ## Status
 
