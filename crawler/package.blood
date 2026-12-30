@@ -1,0 +1,10 @@
+/// bloodbank crawler: indexes every public package.blood on GitHub into SQLite.
+/// Transport is the `gh` CLI (same pattern as anomalyco/blood-watch); Blood does
+/// the parsing, API extraction and database writes.
+Package {
+    name: "bloodbank_crawler"
+    src: "."
+    entry: "crawler.main"
+    caps: [.Process, .Fs, .Stdio, .Env, .Clock, .Random]
+    deps: [Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

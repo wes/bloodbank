@@ -1,0 +1,87 @@
+namespace crawler
+
+/// Errors the crawler can hit talking to GitHub or parsing what came back.
+pub enum CrawlError {
+    Http { msg: str }
+    Parse { msg: str }
+    Db { msg: str }
+}
+
+priv const SEC_NS: u64 = 1_000_000_000
+
+/// Repository metadata, shaped by the --jq filter in `fetch_repo`.
+@derive(std.Json)
+pub struct RepoMeta {
+    full_name: str,
+    owner: str,
+    name: str,
+    @std.Json(default: true) description: str,
+    stars: u64,
+    @std.Json(default: true) license: str,
+    default_branch: str,
+    @std.Json(default: true) pushed_at: str,
+    fork: bool,
+}
+
+/// One code-search hit: a package.blood manifest somewhere on GitHub.
+@derive(std.Json)
+pub struct SearchHit {
+    repo: str,
+    path: str,
+}
+
+/// Runs `gh api <path> [--jq <filter>]` and returns stdout.
+pub fn gh_api(path: str, jq: str) -> str needs { std.sys.Process } fails { CrawlError } {
+    let cmd = std.sys.command("gh")
+    std.sys.arg(mut cmd, "api")
+    std.sys.arg(mut cmd, path)
+    if !jq.is_empty() {
+        std.sys.arg(mut cmd, "--jq")
+        std.sys.arg(mut cmd, jq)
+    }
+    std.sys.timeout(mut cmd, 120 * SEC_NS)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail CrawlError.Http { msg: "gh api $path: io error" }
+        std.sys.Nonzero { .. } => fail CrawlError.Http { msg: "gh api $path: gh exited nonzero" }
+    }
+    out.stdout
+}
+
+/// Fetches repo metadata for `full_name` (e.g. "anomalyco/blood").
+pub fn fetch_repo(full_name: str) -> RepoMeta needs { std.sys.Process } fails { CrawlError } {
+    let jq = "{full_name, owner: .owner.login, name, description: (.description // \"\"), stars: .stargazers_count, license: (.license.spdx_id // \"\"), default_branch, pushed_at: (.pushed_at // \"\"), fork}"
+    let raw = gh_api("repos/$full_name", jq)?
+    std.json.decode<RepoMeta>(raw) catch {
+        e => fail .Parse { msg: "repo $full_name: ${e.format()}" }
+    }
+}
+
+/// Latest tag name for a repo, or "" when it has none.
+pub fn fetch_latest_tag(full_name: str) -> str needs { std.sys.Process } fails { CrawlError } {
+    let raw = gh_api("repos/$full_name/tags?per_page=1", ".[0].name // \"\"")?
+    raw.trim().clone()
+}
+
+/// One page of code-search hits for package.blood manifests (1-based page).
+pub fn search_page(page: u64) -> Vec<SearchHit> needs { std.sys.Process } fails { CrawlError } {
+    let jq = "[.items[] | {repo: .repository.full_name, path}]"
+    let raw = gh_api("search/code?q=filename:package.blood&per_page=100&page=$page", jq)?
+    std.json.decode<Vec<SearchHit>>(raw) catch {
+        e => fail .Parse { msg: "search page $page: ${e.format()}" }
+    }
+}
+
+/// Raw contents of one file in a repo, via the contents API.
+pub fn fetch_file(full_name: str, path: str) -> str needs { std.sys.Process } fails { CrawlError } {
+    let cmd = std.sys.command("gh")
+    std.sys.arg(mut cmd, "api")
+    std.sys.arg(mut cmd, "repos/$full_name/contents/$path")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Accept: application/vnd.github.raw")
+    std.sys.timeout(mut cmd, 120 * SEC_NS)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => fail CrawlError.Http { msg: "contents $full_name/$path: io error" }
+        std.sys.Nonzero { .. } => fail CrawlError.Http { msg: "contents $full_name/$path: gh exited nonzero" }
+    }
+    out.stdout
+}

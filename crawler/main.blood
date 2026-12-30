@@ -1,0 +1,40 @@
+namespace crawler
+
+priv fn log(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[crawler] $msg")
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let args = provide { std.sys.Host } { std.os.args() }
+    if args.len() >= 2 && args[0] == "repo" {
+        let full = args[1].clone()
+        log("fetching $full")
+        let meta = fetch_repo(full) catch {
+            CrawlError.Http { msg } => { log("http error: $msg"); return 1 }
+            CrawlError.Parse { msg } => { log("parse error: $msg"); return 1 }
+            CrawlError.Db { msg } => { log("db error: $msg"); return 1 }
+        }
+        log("ok: ${meta.full_name} ★${std.text.show(meta.stars)} branch=${meta.default_branch} pushed=${meta.pushed_at}")
+        return 0
+    }
+    if args.len() >= 2 && args[0] == "parsedir" {
+        let dir = args[1].clone()
+        let entries = provide { std.sys.Host } { std.sys.Fs.list(dir)? } catch {
+            std.sys.IoError { .. } => { log("cannot list $dir"); return 1 }
+        }
+        for ent in entries {
+            let path = "$dir/${ent.name}"
+            let src = provide { std.sys.Host } { std.sys.Fs.read_text(path)? } catch {
+                std.sys.IoError { .. } => continue
+                std.Malformed { .. } => continue
+            }
+            let m = parse_manifest(src)
+            std.sys.Stdio.write_out("${ent.name}\t${std.json.encode<ParsedManifest>(m)}\n") catch {
+                std.sys.IoError { .. } => return 1
+            }
+        }
+        return 0
+    }
+    log("usage: crawler repo <owner/name> | parsedir <dir>")
+    1
+}
