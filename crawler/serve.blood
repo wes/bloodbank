@@ -1,0 +1,76 @@
+// Phase-2 seed: a Blood HTTP server reading the bloodbank database.
+// Minimal proof of the serving stack (pkg/http + bsqlite); the real site
+// routes and pkg/html templating come next.
+namespace crawler
+
+priv fn page_html(db_path: str) -> str needs { std.sys.Fs } {
+    let body = std.bytes.Bytes.with_capacity(1024)
+    body.push_str("<!doctype html><html><head><title>bloodbank (blood)</title></head><body style=\"background:#0a0a0a;color:#fff3ec;font-family:monospace\">")
+    body.push_str("<h1 style=\"color:#dc1f3a\">\u{1FA78} bloodbank</h1>")
+    let stats = try {
+        let db = db_open(db_path)?
+        defer bsqlite.Database.close(move db)
+        let repos = db_count(mut db, "SELECT count(*) FROM repos WHERE coalesce(mirror,0) = 0")?
+        let pkgs = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
+        let loc = db_count(mut db, "SELECT coalesce(sum(loc),0) FROM repos WHERE coalesce(mirror,0) = 0")?
+        (repos, pkgs, loc)
+    }
+    match stats {
+        .Ok(s) => {
+            body.push_str("<p><b>")
+            body.push_str(std.text.show(s.1))
+            body.push_str("</b> packages · <b>")
+            body.push_str(std.text.show(s.0))
+            body.push_str("</b> repos · <b>")
+            body.push_str(std.text.show(s.2))
+            body.push_str("</b> lines of blood</p>")
+        }
+        .Err(e) => {
+            let msg = match e {
+                CrawlError.Http { msg } => msg
+                CrawlError.Parse { msg } => msg
+                CrawlError.Db { msg } => msg
+            }
+            body.push_str("<p>db error: ")
+            body.push_str(msg)
+            body.push_str("</p>")
+        }
+    }
+    body.push_str("<p>served by blood \u{00b7} this page is a phase-2 proof</p></body></html>")
+    body.to_str() catch { std.Malformed { .. } => "<h1>bloodbank</h1>" }
+}
+
+priv layer Site(db_path: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) catch {
+            std.Malformed { .. } => return http.Response.empty(400)
+        }
+        if path == "/" {
+            let html = page_html(db_path.clone())
+            let out = std.bytes.Bytes.with_capacity(html.len())
+            out.push_str(html)
+            return http.Response.bytes(200, std.bytes.Bytes.into_vec(move out))
+                .with_content_type("text/html; charset=utf-8")
+        }
+        http.Response.empty(404)
+    }
+}
+
+/// Runs the proof server: `crawler serve <db> [port]`.
+pub fn run_serve(db_path: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { CrawlError } {
+    let addr = std.sys.SocketAddr.parse_ip("127.0.0.1", port) catch {
+        std.Malformed { .. } => fail CrawlError.Http { msg: "bad bind addr" }
+    }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128 }) catch {
+        e => fail CrawlError.Http { msg: "listen $port: ${std.text.show(e)}" }
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("[crawler] serving on http://127.0.0.1:${std.text.show(port)}")
+    provide { Site(db_path.clone()) } {
+        http.serve_on(listener, http.ServeOptions {}, { _ => .Continue }) catch {
+            std.sys.IoError { .. } => fail CrawlError.Http { msg: "serve: io error" }
+            _ => fail CrawlError.Http { msg: "serve: route conflict" }
+        }
+    }
+}
