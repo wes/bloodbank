@@ -232,7 +232,7 @@ priv fn handle_page(db_path: str, static_dir: str, path: str, query: str, now_ns
 }
 
 priv fn route_db(db_path: str, static_dir: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } fails { CrawlError } {
-    let db = db_open(db_path)?
+    let db = db_open_ro(db_path)?
     defer bsqlite.Database.close(move db)
     let segs = segments(path)
 

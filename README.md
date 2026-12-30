@@ -29,7 +29,8 @@ you depend on it, enforced by the compiler, not by trust.
 ## How it works
 
 ```
-GitHub code search ──► crawler ──► SQLite (FTS5) ──► SvelteKit SSR
+GitHub code search ──► crawler ──► SQLite (FTS5) ──► HTTP server
+     (everything after the arrows is written in Blood)
      filename:package.blood         │
      + git trees + raw sources      ├── manifest parser (package.blood is a Blood struct literal)
                                     ├── API extractor (pub decls + /// docs, needs/fails kept)
@@ -37,11 +38,19 @@ GitHub code search ──► crawler ──► SQLite (FTS5) ──► SvelteKit
                                     └── mirror detection (bundled-name overlap ≥ 10 ⇒ excluded)
 ```
 
-- **Stack**: SvelteKit (Svelte 5) · better-sqlite3 with contentless FTS5 · adapter-node · Docker.
-- **Crawler** (`src/lib/server/crawl.ts`): finds every `package.blood` via GitHub code
-  search, parses manifests tolerantly (they're Blood struct literals, not JSON), then
-  scans each repo's `.blood` sources once per push for line counts and public API items.
-  Runs on a schedule in production (`CRAWL_INTERVAL_HOURS`) or locally via `npm run crawl`.
+- **Stack**: Blood, all the way down (`crawler/`): the crawler, the SQLite layer
+  (pkg/bsqlite — window functions and contentless FTS5 included), the HTTP server
+  (pkg/http), the HTML templating (pkg/html's injection-safe interpolators), and the
+  OG card renderer (text.font glyph outlines → pkg/svg rasterizer → pkg/image PNG).
+  One 6 MB static binary serves the whole site. A site about Blood packages should
+  eat its own dog food; the earlier SvelteKit implementation it replaced is still in
+  `src/` for comparison (`Dockerfile.node` builds it).
+- **Crawler** (`crawler/`): finds every `package.blood` via GitHub code search
+  (`gh api`, same transport as anomalyco/blood-watch), parses manifests tolerantly
+  (they're Blood struct literals, not JSON), then scans each repo's `.blood` sources
+  once per push — shallow clones reused between crawls — for line counts and public
+  API items. `bloodbank crawl data/bloodbank.db` refreshes everything, mirrors and
+  FTS included.
 - **No build-time data**: the site reads SQLite at request time; the crawler writes it.
 
 ## Running locally

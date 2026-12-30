@@ -10,6 +10,13 @@ pub fn db_open(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { Crawl
     }
 }
 
+/// Read-only open for the web server: shares the WAL, takes no write locks.
+pub fn db_open_ro(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { CrawlError } {
+    bsqlite.Database.open(path) catch {
+        e => fail CrawlError.Db { msg: "open-ro $path: ${std.text.show(e)}" }
+    }
+}
+
 /// Creates the base tables when missing (fresh database case).
 pub fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { CrawlError } {
     let ddl = [
