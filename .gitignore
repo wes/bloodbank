@@ -10,6 +10,11 @@ Thumbs.db
 # Local data
 data/
 
+# Old Node build leftovers (local only)
+node_modules/
+.svelte-kit/
+build/
+
 # Blood build output
 crawler/target/
 crawler/bloodbank
