@@ -35,6 +35,28 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
         }
         return 0
     }
-    log("usage: crawler repo <owner/name> | parsedir <dir>")
+    if args.len() >= 2 && args[0] == "dbtest" {
+        let path = args[1].clone()
+        let res = provide { std.sys.Host } {
+            let db = db_open(path)?
+            defer bsqlite.Database.close(move db)
+            ensure_schema(mut db)?
+            let repos = db_count(mut db, "SELECT count(*) FROM repos")?
+            let pkgs = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
+            let loc = db_count(mut db, "SELECT coalesce(sum(loc), 0) FROM repos WHERE mirror = 0")?
+            log("repos=${std.text.show(repos)} packages=${std.text.show(pkgs)} lines=${std.text.show(loc)}")
+            let id1 = db_count(mut db, "INSERT INTO repos (full_name, owner, name) VALUES ('dbtest/x', 'dbtest', 'x') ON CONFLICT(full_name) DO UPDATE SET fetched_at = 'now' RETURNING id")?
+            let id2 = db_count(mut db, "INSERT INTO repos (full_name, owner, name) VALUES ('dbtest/x', 'dbtest', 'x') ON CONFLICT(full_name) DO UPDATE SET fetched_at = 'again' RETURNING id")?
+            let _ = db_count(mut db, "DELETE FROM repos WHERE full_name = 'dbtest/x' RETURNING id")?
+            log("upsert ids: ${std.text.show(id1)} / ${std.text.show(id2)} (equal means ON CONFLICT RETURNING works)")
+        } catch {
+            CrawlError.Db { msg } => { log("db error: $msg"); return 1 }
+            CrawlError.Http { msg } => { log("$msg"); return 1 }
+            CrawlError.Parse { msg } => { log("$msg"); return 1 }
+        }
+        let _ = res
+        return 0
+    }
+    log("usage: crawler repo <owner/name> | parsedir <dir> | dbtest <db path>")
     1
 }
