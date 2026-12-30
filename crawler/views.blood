@@ -116,7 +116,7 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0a0a0a">
-<link rel="stylesheet" href="/assets/site.css?v=2">
+<link rel="stylesheet" href="/assets/site.css?v=3">
 <link rel="alternate" type="application/rss+xml" title="bloodbank — new &amp; updated Blood packages" href="${BASE_URL}/feed.xml">
 <link rel="search" type="application/opensearchdescription+xml" title="bloodbank" href="${BASE_URL}/opensearch.xml">
 <script defer src="https://umami.limehosting.com/script.js" data-website-id="14cd8e95-035b-4e8b-9327-4c7eefbe2e9f"></script>
