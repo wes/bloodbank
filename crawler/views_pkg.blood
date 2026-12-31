@@ -13,8 +13,9 @@ pub struct PkgPageData {
 }
 
 /// Rewrites one attribute's relative URLs in rendered README HTML so
-/// images and links resolve against the GitHub repo. The markdown
-/// renderer HTML-escapes attribute values, so `"` safely bounds them.
+/// images and links resolve against the GitHub repo. sanitize_html
+/// re-emits attribute values double-quoted with `"` escaped, so `"`
+/// safely bounds them.
 priv fn rewrite_attr(src: str, attr: str, base: str) -> str {
     let marker = "$attr=\""
     let parts = src.split(marker)
@@ -53,9 +54,11 @@ priv fn rewrite_attr(src: str, attr: str, base: str) -> str {
 }
 
 /// GFM-renders a README and roots its relative links and images at the
-/// package's directory on GitHub.
+/// package's directory on GitHub. Raw HTML in the README is rendered
+/// rather than escaped, filtered through sanitize_html's whitelist.
 priv fn readme_html(readme: str, full_name: str, dir: str) -> html.Html {
-    let rendered = md.to_html_with(readme, md.Options.gfm())
+    let opts = md.Options { flavor: .Gfm, heading_ids: false, unsafe_html: true }
+    let rendered = sanitize_html(md.to_html_with(readme, opts))
     let prefix = if dir == "" { "" } else { "$dir/" }
     let href_base = "https://github.com/$full_name/blob/HEAD/$prefix"
     let src_base = "https://raw.githubusercontent.com/$full_name/HEAD/$prefix"
