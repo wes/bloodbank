@@ -367,6 +367,11 @@ section.band h2 a:hover {
 	font-weight: 600;
 	font-size: 14.5px;
 	color: var(--cream);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	min-width: 0;
+	flex-shrink: 1;
 }
 .card:hover .name {
 	color: var(--red-hot);
@@ -764,7 +769,7 @@ code {
 }
 
 .api-link {
-	margin: -6px 0 22px;
+	margin: 14px 0 22px;
 }
 .api-link a {
 	color: var(--red-hot);
@@ -1123,4 +1128,184 @@ code {
 	.wrap {
 		max-width: 84vw;
 	}
+}
+
+/* ---- bloodfield: subtle, distant, blood-like background animation ----
+   Pure CSS, compositor-only (transform animations on fixed layers):
+   three huge dark-red plasma orbs drifting like blood diffusing in
+   water, plus two parallax layers of faint rising specks (cells). */
+.bloodfield {
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	overflow: hidden;
+	pointer-events: none;
+}
+.bloodfield .plasma {
+	position: absolute;
+	border-radius: 50%;
+	will-change: transform;
+}
+.bloodfield .p1 {
+	width: 95vmax;
+	height: 95vmax;
+	top: -35vmax;
+	left: -28vmax;
+	background: radial-gradient(circle, rgba(220, 31, 58, 0.055) 0%, rgba(220, 31, 58, 0.02) 38%, transparent 62%);
+	animation: bf-drift1 90s ease-in-out infinite alternate;
+}
+.bloodfield .p2 {
+	width: 85vmax;
+	height: 85vmax;
+	bottom: -38vmax;
+	right: -26vmax;
+	background: radial-gradient(circle, rgba(146, 12, 30, 0.075) 0%, rgba(146, 12, 30, 0.025) 40%, transparent 64%);
+	animation: bf-drift2 130s ease-in-out infinite alternate;
+}
+.bloodfield .p3 {
+	width: 70vmax;
+	height: 70vmax;
+	top: 18%;
+	left: 34%;
+	background: radial-gradient(circle, rgba(220, 31, 58, 0.035) 0%, transparent 58%);
+	animation: bf-drift3 160s ease-in-out infinite alternate;
+}
+@keyframes bf-drift1 {
+	to { transform: translate(13vmax, 9vmax) scale(1.18); }
+}
+@keyframes bf-drift2 {
+	to { transform: translate(-11vmax, -8vmax) scale(1.12); }
+}
+@keyframes bf-drift3 {
+	to { transform: translate(-15vmax, 7vmax) scale(0.9); }
+}
+.bloodfield .cells {
+	position: absolute;
+	left: 0;
+	right: 0;
+	top: -480px;
+	bottom: -480px;
+	background-repeat: repeat;
+	will-change: transform;
+}
+/* nearer cells: a touch bigger, brighter, faster */
+.bloodfield .c1 {
+	background-image:
+		radial-gradient(2.5px 2.5px at 41px 67px, rgba(220, 31, 58, 0.28), transparent 100%),
+		radial-gradient(2px 2px at 183px 241px, rgba(220, 31, 58, 0.20), transparent 100%),
+		radial-gradient(3px 3px at 266px 128px, rgba(190, 26, 46, 0.24), transparent 100%);
+	background-size: 331px 347px;
+	animation: bf-rise1 110s linear infinite;
+}
+/* farther cells: smaller, fainter, slower */
+.bloodfield .c2 {
+	background-image:
+		radial-gradient(1.5px 1.5px at 97px 152px, rgba(220, 31, 58, 0.15), transparent 100%),
+		radial-gradient(1.5px 1.5px at 311px 54px, rgba(220, 31, 58, 0.12), transparent 100%),
+		radial-gradient(1.5px 1.5px at 204px 333px, rgba(190, 26, 46, 0.13), transparent 100%);
+	background-size: 419px 433px;
+	animation: bf-rise2 210s linear infinite;
+}
+@keyframes bf-rise1 {
+	to { transform: translateY(-347px); }
+}
+@keyframes bf-rise2 {
+	to { transform: translateY(-433px); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.bloodfield .plasma,
+	.bloodfield .cells {
+		animation: none;
+	}
+}
+
+/* blood-lang.org link in the hero stats: underline draws in, arrow nudges */
+.hero .stats a {
+	color: var(--text-dim);
+	padding-bottom: 2px;
+	background-image: linear-gradient(var(--red-hot), var(--red-hot));
+	background-size: 0% 1px;
+	background-repeat: no-repeat;
+	background-position: 0 100%;
+	transition: color 0.15s ease, background-size 0.25s ease;
+}
+.hero .stats a .ext {
+	display: inline-block;
+	transition: transform 0.2s ease;
+}
+.hero .stats a:hover {
+	color: var(--red-hot);
+	background-size: 100% 1px;
+}
+.hero .stats a:hover .ext {
+	transform: translate(2px, -2px);
+}
+
+/* package icons: github owner avatars for a bit of branding */
+.pkg-ico {
+	width: 18px;
+	height: 18px;
+	border-radius: 4px;
+	align-self: center;
+	flex-shrink: 0;
+	background: var(--panel-raise);
+}
+.gain-row .g-ico {
+	width: 20px;
+	height: 20px;
+	border-radius: 5px;
+}
+.pkg-head .head-ico {
+	width: 34px;
+	height: 34px;
+	border-radius: 7px;
+	vertical-align: -4px;
+	margin-right: 10px;
+}
+
+/* mini cards: bundled toolchain grid on the home page */
+.mini-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr));
+	gap: 8px;
+}
+.mini {
+	background: var(--panel);
+	border: 1px solid var(--rule);
+	border-radius: 6px;
+	padding: 10px 13px;
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+	min-width: 0;
+	transition: border-color 0.15s ease;
+}
+.mini:hover {
+	border-color: var(--rule-hot);
+}
+.mini .m-name {
+	color: var(--cream);
+	font-weight: 600;
+	font-size: 13px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.mini:hover .m-name {
+	color: var(--red-hot);
+}
+.mini .m-sum {
+	color: var(--text-faint);
+	font-size: 11.5px;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* github link in the package meta row */
+.meta-row .meta-gh {
+	color: var(--text-dim);
+}
+.meta-row .meta-gh:hover {
+	color: var(--red-hot);
 }

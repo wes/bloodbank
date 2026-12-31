@@ -103,7 +103,7 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <a href="/" class="logo">${drop}<span class="mark">bloodbank</span></a>
 <nav class="main">
 <a href="/bundled">Toolchain</a>
-<a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org ↗</a>
+<a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org <span class="ext">↗</span></a>
 <a href="/docs">Docs</a>
 </nav>
 <form action="/search" method="get"><input type="search" name="q" placeholder="search packages…" aria-label="Search packages"></form>
@@ -116,12 +116,13 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0a0a0a">
-<link rel="stylesheet" href="/assets/site.css?v=6">
+<link rel="stylesheet" href="/assets/site.css?v=7">
 <link rel="alternate" type="application/rss+xml" title="bloodbank — new &amp; updated Blood packages" href="${BASE_URL}/feed.xml">
 <link rel="search" type="application/opensearchdescription+xml" title="bloodbank" href="${BASE_URL}/opensearch.xml">
 <script defer src="https://umami.limehosting.com/script.js" data-website-id="14cd8e95-035b-4e8b-9327-4c7eefbe2e9f"></script>
 ${head}
 </head><body>
+<div class="bloodfield" aria-hidden="true"><div class="plasma p1"></div><div class="plasma p2"></div><div class="plasma p3"></div><div class="cells c1"></div><div class="cells c2"></div></div>
 ${header}
 ${body}
 <footer class="site"><div class="wrap">
@@ -184,7 +185,7 @@ pub fn card_html(c: Card) -> html.Html {
     let metas = html.join(meta, html.Html.raw_trusted(""))
     html"""
 <a class="card" href="${href}">
-<div class="top"><span class="name">${c.name}</span><span class="owner">${owner_label}</span>${stars}</div>
+<div class="top"><img class="pkg-ico" src="https://github.com/${c.owner}.png?size=48" alt="" loading="lazy" decoding="async"><span class="name">${c.name}</span><span class="owner">${owner_label}</span>${stars}</div>
 <div class="summary">${summary}</div>
 <div class="meta">${metas}</div>
 </a>
@@ -236,7 +237,7 @@ priv fn gain_list(rows: Vec<GainRow>) -> html.Html {
     for g in rows {
         let href = pkg_href(g.owner, g.repo, g.dir)
         frags.push(html"""
-<a class="gain-row" href="${href}"><span class="g-name">${g.repo}</span><span class="g-repo">${g.owner}</span>${spark_svg(g.spark.clone())}<span class="g-delta">+${fmt_commas(g.delta)}</span></a>
+<a class="gain-row" href="${href}"><img class="pkg-ico g-ico" src="https://github.com/${g.owner}.png?size=48" alt="" loading="lazy" decoding="async"><span class="g-name">${g.repo}</span><span class="g-repo">${g.owner}</span>${spark_svg(g.spark.clone())}<span class="g-delta">+${fmt_commas(g.delta)}</span></a>
 """)
     }
     html.join(frags, html.Html.raw_trusted("\n"))
@@ -266,8 +267,21 @@ ${g_col}
 """
 }
 
+/// Compact grid of bundled toolchain packages (home page bottom).
+priv fn mini_grid(cards: Vec<Card>) -> html.Html {
+    let frags: Vec<html.Html> = []
+    for c in cards {
+        let href = pkg_href(c.owner, c.repo, c.dir)
+        let sum = if c.summary == "" { "—" } else { c.summary.clone() }
+        frags.push(html"""
+<a class="mini" href="${href}"><span class="m-name">${c.name}</span><span class="m-sum">${sum}</span></a>
+""")
+    }
+    html.join(frags, html.Html.raw_trusted("\n"))
+}
+
 /// Home page.
-pub fn home_page(stats: SiteStats, top: Vec<Card>, recent: Vec<Card>, breaking: Vec<GainRow>, gainers: Vec<GainRow>) -> str {
+pub fn home_page(stats: SiteStats, top: Vec<Card>, recent: Vec<Card>, breaking: Vec<GainRow>, gainers: Vec<GainRow>, bundled: Vec<Card>) -> str {
     let ld = "{\"@context\":\"https://schema.org\",\"@type\":\"WebSite\",\"name\":\"bloodbank\",\"url\":\"https://bloodbank.sh/\",\"description\":\"The unofficial package index for the Blood programming language.\",\"potentialAction\":{\"@type\":\"SearchAction\",\"target\":{\"@type\":\"EntryPoint\",\"urlTemplate\":\"https://bloodbank.sh/search?q={q}\"},\"query-input\":\"required name=q\"}}"
     let head_seo = seo_head(
         "bloodbank — the Blood package index",
@@ -296,6 +310,7 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld</script>")}
 <span><b>${std.text.show(stats.repos)}</b> community repos</span>
 <span><b>${std.text.show(stats.bundled)}</b> bundled with the toolchain</span>
 ${lines_stat}
+<span><a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org <span class="ext">↗</span></a></span>
 </div>
 </div></div>
 ${gains_band(breaking, gainers)}
@@ -305,7 +320,9 @@ ${cards_grid(top)}
 <section class="band"><div class="wrap"><h2>Freshly pushed</h2><div class="grid">
 ${cards_grid(recent)}
 </div></div></section>
-<section class="band"><div class="wrap"><h2>Ships with the toolchain <a href="/bundled">see all ${std.text.show(stats.bundled)} →</a></h2></div></section>
+<section class="band"><div class="wrap"><h2>Ships with the toolchain <a href="/bundled">details →</a></h2><div class="mini-grid">
+${mini_grid(bundled)}
+</div></div></section>
 """
     layout(head, body, true)
 }

@@ -96,6 +96,9 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")
 <span>license <b>${p.license}</b></span>
 """)
     }
+    meta_bits.push(html"""
+<span><a class="meta-gh" href="https://github.com/${p.full_name}" target="_blank" rel="noreferrer">github ↗</a></span>
+""")
     let meta_row = html.join(meta_bits, html.Html.raw_trusted("\n"))
 
     // --- main column ---
@@ -236,7 +239,7 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")
     let body = html"""
 <div class="pkg-head"><div class="wrap">
 <div class="crumbs"><a href="/">bloodbank</a> / <a href="https://github.com/${p.full_name}" target="_blank" rel="noreferrer">${p.full_name}</a> ${dir_crumb}</div>
-<h1>${p.name} ${bundled_tag}</h1>
+<h1><img class="pkg-ico head-ico" src="https://github.com/${p.owner}.png?size=96" alt="" decoding="async">${p.name} ${bundled_tag}</h1>
 ${sum_html}
 <div class="meta-row">${meta_row}</div>
 </div></div>
