@@ -4,6 +4,25 @@ priv fn log(msg: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("[crawler] $msg")
 }
 
+/// When the newest star snapshot was taken, "" when none (or on any
+/// error — the cron loop then treats a crawl as due).
+priv fn last_snap_iso(db_path: str) -> str needs { std.sys.Fs } {
+    let res = try {
+        let db = db_open(db_path)?
+        defer bsqlite.Database.close(move db)
+        ensure_schema(mut db)?
+        let rows = db_query(mut db, "SELECT COALESCE(MAX(taken_at), '') FROM star_snaps", [])?
+        match rows.cell(0, 0) {
+            .Some(c) => (c.as_str() ?? "").clone()
+            .None => ""
+        }
+    }
+    match res {
+        .Ok(s) => s
+        .Err(e) => { let _ = e; "" }
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let args = provide { std.sys.Host } { std.os.args() }
     if args.len() >= 2 && args[0] == "repo" {
@@ -95,45 +114,71 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
             let db = db_open(db_path)?
             defer bsqlite.Database.close(move db)
             ensure_schema(mut db)?
-            log("searching GitHub for package.blood files…")
-            let hits = search_all()?
-            let byrepo: Map<str, Vec<str>> = Map.new()
-            for h in hits {
-                let cur = byrepo.lookup(h.repo) ?? []
-                cur.push(h.path.clone())
-                byrepo.insert(h.repo.clone(), cur)
-            }
-            log("${std.text.show(hits.len())} manifests across ${std.text.show(byrepo.len())} repos")
-            let repos: Vec<str> = []
-            for k in byrepo.keys_view() {
-                repos.push(k.clone())
-            }
-            let done: u64 = 0
-            for full in repos {
-                if limit > 0 && done >= limit {
-                    break
-                }
-                let paths = byrepo.lookup(full) ?? []
-                crawl_repo(mut db, full, paths, cache_root) catch {
-                    CrawlError.Http { msg } => log("! $full: $msg")
-                    CrawlError.Parse { msg } => log("! $full: $msg")
-                    CrawlError.Db { msg } => log("! $full: $msg")
-                }
-                log("✓ $full")
-                done += 1
-            }
-            mark_mirrors(mut db)?
-            rebuild_fts(mut db)?
-            record_star_snaps(mut db, std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns }))?
-            let repos_n = db_count(mut db, "SELECT count(*) FROM repos")?
-            let pkgs_n = db_count(mut db, "SELECT count(*) FROM packages WHERE name IS NOT NULL")?
-            log("done: ${std.text.show(repos_n)} repos, ${std.text.show(pkgs_n)} packages, FTS rebuilt")
+            crawl_once(mut db, limit, cache_root)?
         } catch {
             CrawlError.Http { msg } => { log("fatal: $msg"); return 1 }
             CrawlError.Parse { msg } => { log("fatal: $msg"); return 1 }
             CrawlError.Db { msg } => { log("fatal: $msg"); return 1 }
         }
         let _ = res
+        return 0
+    }
+    if args.len() >= 2 && args[0] == "cron" {
+        let db_path = args[1].clone()
+        let hours_raw: u64 = if args.len() >= 3 {
+            std.num.parse_u64(args[2]) catch {
+                std.Malformed { .. } => 0
+                std.Overflow { .. } => 0
+            }
+        } else {
+            let v = provide { std.sys.Host } { std.sys.Env.var("CRAWL_INTERVAL_HOURS") } ?? "6"
+            std.num.parse_u64(v) catch {
+                std.Malformed { .. } => 0
+                std.Overflow { .. } => 0
+            }
+        }
+        let hours = if hours_raw == 0 || hours_raw > 8760 { 6 } else { hours_raw }
+        let interval_ns = (hours * 3_600_000_000_000).to_i64()
+        let cache_root = provide { std.sys.Host } { std.sys.Env.var("BLOODBANK_CACHE") } ?? "/tmp/bloodbank-cache"
+        log("cron: recrawling every ${std.text.show(hours)}h (db=$db_path)")
+        provide { std.sys.Host } {
+            while true {
+                let last = last_snap_iso(db_path.clone())
+                let now_ns = std.sys.Clock.wall().ns
+                let last_ns = if last == "" { 0 } else {
+                    let ts = std.time.parse_rfc3339(last) catch {
+                        e => { let _ = e; std.time.Timestamp { ns: 0 } }
+                    }
+                    ts.ns
+                }
+                let due_ns = last_ns + interval_ns
+                if now_ns >= due_ns {
+                    log("cron: crawl starting")
+                    let res = try {
+                        let db = db_open(db_path.clone())?
+                        defer bsqlite.Database.close(move db)
+                        ensure_schema(mut db)?
+                        crawl_once(mut db, 0, cache_root.clone())?
+                    }
+                    match res {
+                        .Ok(_) => log("cron: crawl finished")
+                        .Err(e) => {
+                            let msg = match e {
+                                CrawlError.Http { msg } => msg
+                                CrawlError.Parse { msg } => msg
+                                CrawlError.Db { msg } => msg
+                            }
+                            log("cron: crawl failed: $msg — retrying in 15m")
+                            std.sys.Clock.sleep(std.time.Duration { ns: 900_000_000_000 })
+                        }
+                    }
+                } else {
+                    let wait = due_ns - now_ns
+                    log("cron: next crawl in ${std.text.show(wait / 60_000_000_000)}m")
+                    std.sys.Clock.sleep(std.time.Duration { ns: wait })
+                }
+            }
+        }
         return 0
     }
     if args.len() >= 2 && args[0] == "readmes" {
@@ -227,6 +272,6 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
         }
         return 0
     }
-    log("usage: crawler crawl <db> [limit] | serve <db> [port] | repo <owner/name> | parsedir <dir> | dbtest <db> | scanfiles <list>")
+    log("usage: crawler crawl <db> [limit] | cron <db> [hours] | serve <db> [port] | repo <owner/name> | parsedir <dir> | dbtest <db> | scanfiles <list>")
     1
 }

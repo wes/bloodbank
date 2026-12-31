@@ -353,11 +353,14 @@ pub fn q_sitemap(mut db: bsqlite.Database) -> Vec<MapRow> needs { std.sys.Fs } f
     out
 }
 
-/// Rebuilds the contentless FTS table (drop + create + reinsert).
+/// Rebuilds the contentless FTS table (drop + create + reinsert), inside
+/// one transaction so concurrent readers never see it missing or half full.
 pub fn rebuild_fts(mut db: bsqlite.Database) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "BEGIN IMMEDIATE", [])?
     db_run(mut db, "DROP TABLE IF EXISTS packages_fts", [])?
     db_run(mut db, "CREATE VIRTUAL TABLE packages_fts USING fts5(name, summary, owner, repo, content='', contentless_delete=1, tokenize='unicode61')", [])?
     db_run(mut db, "INSERT INTO packages_fts(rowid, name, summary, owner, repo) SELECT p.id, p.name, coalesce(p.summary, ''), r.owner, r.name FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0", [])?
+    db_run(mut db, "COMMIT", [])?
 }
 
 /// README markdown for a package, "" when absent (also when the db

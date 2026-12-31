@@ -22,12 +22,15 @@ COPY crawler/ ./
 RUN blood build --release -o /out/bloodbank
 
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+# git + gh for the in-container recrawl loop (gh reads GITHUB_TOKEN/GH_TOKEN).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git gh && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /out/bloodbank ./bloodbank
 COPY crawler/static ./static
+COPY entrypoint.sh ./entrypoint.sh
+RUN chmod +x ./entrypoint.sh
 # Runs as root like the Node image it replaces: the jokku data volume
 # WAL sidecars (-shm/-wal) must be writable for bsqlite's reader.
-ENV PORT=3000
+ENV PORT=3000 BLOODBANK_CACHE=/tmp/bloodbank-cache
 EXPOSE 3000
-CMD ["/app/bloodbank", "serve", "/data/bloodbank.db", "3000", "/app/static"]
+CMD ["/app/entrypoint.sh"]

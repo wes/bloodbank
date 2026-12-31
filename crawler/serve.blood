@@ -223,11 +223,21 @@ pub fn build_packages_json(rows: Vec<ExportRow>, generated: str) -> str {
 
 // ---------- page handlers (one DB open per request) ----------
 
-priv fn handle_page(db_path: str, static_dir: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Stdio } {
-    let r = try { route_db(db_path, static_dir, path, query, now_ns)? }
-    match r {
-        .Ok(resp) => resp
-        .Err(e) => server_error(err_msg(e))
+priv fn handle_page(db_path: str, static_dir: str, path: str, query: str, now_ns: i64) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    // A concurrent crawl (cron mode) briefly holds write locks; readers
+    // can hit a transient error then, so retry before answering 500.
+    loop (attempt: u64 = 0) {
+        let r = try { route_db(db_path, static_dir, path, query, now_ns)? }
+        match r {
+            .Ok(resp) => break resp
+            .Err(e) => {
+                if attempt >= 3 {
+                    break server_error(err_msg(e))
+                }
+                std.sys.Clock.sleep(std.time.Duration { ns: 120_000_000 })
+                continue(attempt + 1)
+            }
+        }
     }
 }
 

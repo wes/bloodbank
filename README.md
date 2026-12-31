@@ -52,6 +52,11 @@ GitHub code search ──► crawler ──► SQLite (FTS5) ──► HTTP serv
   API items. `bloodbank crawl data/bloodbank.db` refreshes everything, mirrors and
   FTS included.
 - **No build-time data**: the site reads SQLite at request time; the crawler writes it.
+- **Self-refreshing**: in production the same binary also runs `bloodbank cron`,
+  which recrawls on an interval (due-checked against the newest star snapshot, so
+  restarts never cause crawl storms) while the server keeps reading the same
+  WAL-mode database. Enabled by setting `GITHUB_TOKEN` (and optionally
+  `CRAWL_INTERVAL_HOURS`, default 6) on the container.
 
 ## Running locally
 
@@ -61,6 +66,9 @@ blood build --release -o bloodbank          # needs the Blood toolchain (v0.0.28
 ./bloodbank crawl ../data/bloodbank.db      # needs the GitHub CLI (`gh auth login`)
 ./bloodbank serve ../data/bloodbank.db 4180 static
 ```
+
+`bloodbank cron <db> [hours]` runs the crawl on a loop (default every 6 h);
+production runs it next to `serve` via `entrypoint.sh`.
 
 `serve` takes the database path, a port, and the static-assets directory — no
 environment variables, no config files.
