@@ -295,8 +295,8 @@ priv fn route_db(db_path: str, static_dir: str, path: str, query: str, now_ns: i
                 }
             }
         }
-        let readme = q_readme(mut db, p.id)
-        return resp_html(200, pkg_page(PkgPageData { pkg: p, api_count, siblings, used_by, dep_links, now_ns, readme: move readme }))
+        let readme = q_readme(mut db, p.id, p.dir.clone())
+        return resp_html(200, pkg_page(PkgPageData { pkg: p, api_count, siblings, used_by, dep_links, now_ns, readme: readme.0.clone(), readme_dir: readme.1.clone() }))
     }
     if segs.len() >= 3 && segs[0] == "docs" {
         let owner = segs[1].clone()

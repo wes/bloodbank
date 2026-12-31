@@ -186,7 +186,7 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
             let db = db_open(args[1].clone())?
             defer bsqlite.Database.close(move db)
             ensure_schema(mut db)?
-            let rows = db_query(mut db, "SELECT r.full_name, p.id, p.dir FROM packages p JOIN repos r ON r.id = p.repo_id WHERE r.mirror = 0 AND p.name IS NOT NULL AND COALESCE(p.readme, '') = '' ORDER BY r.full_name, length(p.dir)", [])?
+            let rows = db_query(mut db, "SELECT r.full_name, p.id, p.dir FROM packages p JOIN repos r ON r.id = p.repo_id WHERE r.mirror = 0 AND p.name IS NOT NULL AND (COALESCE(p.readme, '') = '' OR p.readme_dir IS NULL) ORDER BY r.full_name, length(p.dir)", [])?
             let cur_repo = ""
             let cur_root = ""
             let done: u64 = 0
@@ -201,14 +201,15 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
                     cur_repo = full.clone()
                     cur_root = fetch_readme(full.clone(), "")
                 }
-                let rm = if dir == "" { cur_root.clone() } else {
-                    let dirrm = fetch_readme(full.clone(), dir.clone())
-                    if dirrm == "" { cur_root.clone() } else { move dirrm }
-                }
+                let dirrm = if dir == "" { "" } else { fetch_readme(full.clone(), dir.clone()) }
+                let rm = if dirrm == "" { cur_root.clone() } else { dirrm.clone() }
+                let rdir = if dirrm == "" { "" } else { dir.clone() }
                 if rm != "" {
-                    set_readme(mut db, pid, rm)?
+                    set_readme(mut db, pid, rm, rdir)?
                     done += 1
                     log("✓ $full $dir")
+                } else {
+                    mark_readme_checked(mut db, pid)?
                 }
             }
             log("readmes stored: ${std.text.show(done)}")

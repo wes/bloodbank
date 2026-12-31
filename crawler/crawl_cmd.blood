@@ -115,13 +115,14 @@ pub fn crawl_repo(
         let root_readme = fetch_readme(full, "")
         let fetched: u64 = 0
         for pr in pkgs_r {
-            let rm = if pr.1 == "" { root_readme.clone() } else {
-                let dirrm = fetch_readme(full, pr.1)
-                if dirrm == "" { root_readme.clone() } else { move dirrm }
-            }
+            let dirrm = if pr.1 == "" { "" } else { fetch_readme(full, pr.1) }
+            let rm = if dirrm == "" { root_readme.clone() } else { dirrm.clone() }
+            let rdir = if dirrm == "" { "" } else { pr.1.clone() }
             if rm != "" {
-                set_readme(mut db, pr.0, rm)?
+                set_readme(mut db, pr.0, rm, rdir)?
                 fetched += 1
+            } else {
+                mark_readme_checked(mut db, pr.0)?
             }
         }
         if fetched > 0 {

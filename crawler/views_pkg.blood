@@ -10,6 +10,7 @@ pub struct PkgPageData {
     pub dep_links: Vec<(str, str)>
     pub now_ns: i64
     pub readme: str
+    pub readme_dir: str
 }
 
 /// Rewrites one attribute's relative URLs in rendered README HTML so
@@ -167,7 +168,7 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")
 
     let readme_sec = if d.readme == "" { html.Html.raw_trusted("") } else { html"""
 <h3>Readme</h3>
-<div class="readme">${readme_html(d.readme, p.full_name, p.dir)}</div>
+<div class="readme">${readme_html(d.readme, p.full_name, d.readme_dir)}</div>
 """ }
 
     let deps_html = if p.deps.len() == 0 { html.Html.raw_trusted("") } else {

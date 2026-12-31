@@ -31,19 +31,36 @@ pub fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { Craw
             e => fail CrawlError.Db { msg: "schema: ${std.text.show(e)}" }
         }
     }
-    // Migration: readme column on packages (errors when it already exists).
-    let _ = db.exec("ALTER TABLE packages ADD COLUMN readme TEXT") catch {
+    // Migrations: each errors harmlessly once applied.
+    migrate(mut db, "ALTER TABLE packages ADD COLUMN readme TEXT")
+    migrate(mut db, "ALTER TABLE packages ADD COLUMN readme_dir TEXT")
+}
+
+/// Runs one additive migration, ignoring the error a re-run raises.
+priv fn migrate(mut db: bsqlite.Database, sql: str) needs { std.sys.Fs } {
+    let _ = db.exec(sql) catch {
         e => { let _ = e; return }
     }
 }
 
-/// Stores a package's README markdown ("" clears nothing — kept as-is).
-pub fn set_readme(mut db: bsqlite.Database, pkg_id: i64, readme: str) needs { std.sys.Fs } fails { CrawlError } {
+/// Stores a package's README markdown and the repo directory it was read
+/// from ("" = repo root) — links and images are rewritten against that
+/// directory, not the package's. Empty readme clears nothing — kept as-is.
+pub fn set_readme(mut db: bsqlite.Database, pkg_id: i64, readme: str, dir: str) needs { std.sys.Fs } fails { CrawlError } {
     if readme == "" {
         return
     }
-    db_run(mut db, "UPDATE packages SET readme = ? WHERE id = ?", [
+    db_run(mut db, "UPDATE packages SET readme = ?, readme_dir = ? WHERE id = ?", [
         bsqlite.OwnedVal.text(readme),
+        bsqlite.OwnedVal.text(dir),
+        bsqlite.OwnedVal.Int(pkg_id),
+    ])?
+}
+
+/// Marks a package readme-checked when none was found, so backfill passes
+/// stop refetching it.
+pub fn mark_readme_checked(mut db: bsqlite.Database, pkg_id: i64) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "UPDATE packages SET readme_dir = '' WHERE id = ? AND readme_dir IS NULL", [
         bsqlite.OwnedVal.Int(pkg_id),
     ])?
 }

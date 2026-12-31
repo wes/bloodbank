@@ -8,6 +8,9 @@ set -u
 
 if [ -n "${GITHUB_TOKEN:-}${GH_TOKEN:-}" ]; then
   (
+    # One-shot: fetch READMEs for packages missing one or whose origin
+    # directory is unrecorded. A no-op within seconds once backfilled.
+    /app/bloodbank readmes /data/bloodbank.db || true
     while :; do
       /app/bloodbank cron /data/bloodbank.db "${CRAWL_INTERVAL_HOURS:-6}" || true
       echo "[cron] crawler exited; restarting in 5m" >&2
