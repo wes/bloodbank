@@ -332,7 +332,10 @@ pub fn pulse_page(d: PulseData) -> str {
     let d_st = delta_week(st.clone())
     let d_ac = delta_week(ac.clone())
 
-    let datestamp = og_datestamp(d.now_ns)
+    // Version the share URLs by the latest measurement, so every crawl
+    // ships a new image URL and a new postable page URL.
+    let ver_ns = if d.series.len() > 0 { d.series[d.series.len() - 1].ns } else { d.now_ns }
+    let datestamp = og_version(ver_ns)
     let head = seo_head(
         "the pulse — live stats of the blood ecosystem · bloodbank",
         "Live vitals of the Blood programming language ecosystem: ${fmt_commas(d.stats.packages)} packages, ${fmt_commas(d.stats.repos)} community repos, ${fmt_commas(d.stats.blood_lines)} lines of blood across ${fmt_commas(d.now.accounts)} accounts. Re-measured every 6 hours.",
@@ -365,7 +368,9 @@ ${fresh}
 """
     }
 
-    let tweet = url_encode("the blood ecosystem right now — ${fmt_commas(d.stats.packages)} packages · ${fmt_commas(d.stats.repos)} community repos · ${fmt_commas(d.stats.blood_lines)} lines of blood. $BASE_URL/pulse")
+    // The ?v= makes each crawl's post a distinct URL to X/Facebook, so
+    // their per-URL card caches always fetch the current numbers.
+    let tweet = url_encode("the blood ecosystem right now — ${fmt_commas(d.stats.packages)} packages · ${fmt_commas(d.stats.repos)} community repos · ${fmt_commas(d.stats.blood_lines)} lines of blood. $BASE_URL/pulse?v=$datestamp")
 
     let body = html"""
 <div class="pulse-hero"><div class="wrap">
@@ -400,14 +405,16 @@ ${html.Html.raw_trusted("<script>$PULSE_JS</script>")}
     layout(head, body, false)
 }
 
-/// YYYYMMDD from a wall-clock ns timestamp — the OG card URL's daily
-/// cache-buster, so re-shared links pick up a fresh image.
-pub fn og_datestamp(ns: i64) -> str {
+/// YYYYMMDDHHMM from a wall-clock ns timestamp. Stamped from the latest
+/// measurement, it versions the share card URL per crawl: social scrapers
+/// cache per URL, so a new stamp forces a fresh fetch while the data is
+/// unchanged under an unchanged URL.
+pub fn og_version(ns: i64) -> str {
     let iso = std.time.format_rfc3339(std.time.Timestamp { ns })
-    if iso.len() < 10 {
+    if iso.len() < 16 {
         return "0"
     }
-    "${iso[0..4]}${iso[5..7]}${iso[8..10]}"
+    "${iso[0..4]}${iso[5..7]}${iso[8..10]}${iso[11..13]}${iso[14..16]}"
 }
 
 /// {"generated":...,"points":[...]} — the raw series for the community.
@@ -447,7 +454,7 @@ test "delta_week picks a week-old base" {
     assert d.amount == 40
 }
 
-test "og_datestamp shape" {
-    let s = og_datestamp(1_767_139_200_000_000_000)
-    assert s.len() == 8
+test "og_version shape" {
+    let s = og_version(1_767_139_200_000_000_000)
+    assert s.len() == 12
 }
