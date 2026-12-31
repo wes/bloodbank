@@ -116,7 +116,7 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0a0a0a">
-<link rel="stylesheet" href="/assets/site.css?v=5">
+<link rel="stylesheet" href="/assets/site.css?v=6">
 <link rel="alternate" type="application/rss+xml" title="bloodbank — new &amp; updated Blood packages" href="${BASE_URL}/feed.xml">
 <link rel="search" type="application/opensearchdescription+xml" title="bloodbank" href="${BASE_URL}/opensearch.xml">
 <script defer src="https://umami.limehosting.com/script.js" data-website-id="14cd8e95-035b-4e8b-9327-4c7eefbe2e9f"></script>
@@ -199,13 +199,44 @@ pub fn cards_grid(cards: Vec<Card>) -> html.Html {
     html.join(frags, html.Html.raw_trusted("\n"))
 }
 
+/// A tiny inline-SVG line chart of a repo's star history (built from
+/// numbers only, so raw_trusted is safe).
+priv fn spark_svg(vals: Vec<i64>) -> html.Html {
+    if vals.len() < 2 {
+        return html.Html.raw_trusted("")
+    }
+    let w: i64 = 110
+    let h: i64 = 26
+    let pad: i64 = 3
+    let lo = vals[0]
+    let hi = vals[0]
+    for v in vals {
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+    let n = vals.len().to_i64()
+    let pts = std.bytes.Bytes.with_capacity(vals.len() * 10)
+    let i: i64 = 0
+    for v in vals {
+        let x = pad + i * (w - 2 * pad) / (n - 1)
+        let y = if hi == lo { h / 2 } else { h - pad - (v - lo) * (h - 2 * pad) / (hi - lo) }
+        if i > 0 {
+            pts.push_str(" ")
+        }
+        pts.push_str("${std.text.show(x)},${std.text.show(y)}")
+        i += 1
+    }
+    let p = pts.to_str() catch { std.Malformed { .. } => return html.Html.raw_trusted("") }
+    html.Html.raw_trusted("<svg class=\"spark\" width=\"${std.text.show(w)}\" height=\"${std.text.show(h)}\" viewBox=\"0 0 ${std.text.show(w)} ${std.text.show(h)}\" aria-hidden=\"true\"><polyline points=\"$p\" fill=\"none\" stroke=\"#5fb36a\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>")
+}
+
 /// One list of the gainers section.
 priv fn gain_list(rows: Vec<GainRow>) -> html.Html {
     let frags: Vec<html.Html> = []
     for g in rows {
         let href = pkg_href(g.owner, g.repo, g.dir)
         frags.push(html"""
-<a class="gain-row" href="${href}"><span class="g-name">${g.repo}</span><span class="g-repo">${g.owner}</span><span class="g-delta">+${fmt_commas(g.delta)}</span></a>
+<a class="gain-row" href="${href}"><span class="g-name">${g.repo}</span><span class="g-repo">${g.owner}</span>${spark_svg(g.spark.clone())}<span class="g-delta">+${fmt_commas(g.delta)}</span></a>
 """)
     }
     html.join(frags, html.Html.raw_trusted("\n"))
@@ -267,10 +298,10 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld</script>")}
 ${lines_stat}
 </div>
 </div></div>
+${gains_band(breaking, gainers)}
 <section class="band"><div class="wrap"><h2>Popular in the community</h2><div class="grid">
 ${cards_grid(top)}
 </div></div></section>
-${gains_band(breaking, gainers)}
 <section class="band"><div class="wrap"><h2>Freshly pushed</h2><div class="grid">
 ${cards_grid(recent)}
 </div></div></section>

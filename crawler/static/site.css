@@ -1103,3 +1103,24 @@ code {
 	flex-shrink: 0;
 	font-variant-numeric: tabular-nums;
 }
+
+/* Sparklines in the gainers lists */
+.gain-row {
+	align-items: center;
+}
+.gain-row .spark {
+	flex-shrink: 0;
+	opacity: 0.9;
+}
+@media (max-width: 480px) {
+	.gain-row .spark {
+		display: none;
+	}
+}
+
+/* Use the screen: fluid width with ~8% side margins on large displays */
+@media (min-width: 1320px) {
+	.wrap {
+		max-width: 84vw;
+	}
+}

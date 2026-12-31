@@ -369,24 +369,24 @@ pub struct GainRow {
     pub name: str
     pub stars: i64
     pub delta: i64
+    pub spark: Vec<i64>
 }
 
 /// Representative (shortest-dir) named package per repo, joined to the
 /// latest star snapshot (s1) and the oldest within the window (s0).
-priv const GAIN_SELECT: str = "SELECT p.name, p.dir, r.owner, r.name AS repo, s1.stars, s1.stars - s0.stars AS delta FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY length(dir), dir) AS rn FROM packages WHERE name IS NOT NULL) p JOIN repos r ON r.id = p.repo_id JOIN star_snaps s1 ON s1.repo_id = r.id AND s1.taken_at = ? JOIN star_snaps s0 ON s0.repo_id = r.id AND s0.taken_at = (SELECT MIN(taken_at) FROM star_snaps WHERE repo_id = r.id AND taken_at >= ? AND taken_at < ?) WHERE p.rn = 1 AND r.mirror = 0 AND s1.stars > s0.stars"
+priv const GAIN_SELECT: str = "SELECT p.name, p.dir, r.owner, r.name AS repo, s1.stars, s1.stars - s0.stars AS delta, r.id FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY length(dir), dir) AS rn FROM packages WHERE name IS NOT NULL) p JOIN repos r ON r.id = p.repo_id JOIN star_snaps s1 ON s1.repo_id = r.id AND s1.taken_at = ? JOIN star_snaps s0 ON s0.repo_id = r.id AND s0.taken_at = (SELECT MIN(taken_at) FROM star_snaps WHERE repo_id = r.id AND taken_at >= ? AND taken_at < ?) WHERE p.rn = 1 AND r.mirror = 0 AND s1.stars > s0.stars"
 
-priv fn gain_rows(rows: bsqlite.RowSet) -> Vec<GainRow> {
-    let out: Vec<GainRow> = []
+/// Star counts over the window for one repo, oldest first — the data
+/// behind a row's sparkline.
+priv fn q_spark(mut db: bsqlite.Database, repo_id: i64, cutoff: str) -> Vec<i64> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT stars FROM star_snaps WHERE repo_id = ? AND taken_at >= ? ORDER BY taken_at", [
+        bsqlite.OwnedVal.Int(repo_id),
+        bsqlite.OwnedVal.text(cutoff),
+    ])?
+    let out: Vec<i64> = []
     let i: u64 = 0
     while i < rows.len() {
-        out.push(GainRow {
-            name: cell_str(rows, i, 0),
-            dir: cell_str(rows, i, 1),
-            owner: cell_str(rows, i, 2),
-            repo: cell_str(rows, i, 3),
-            stars: cell_i64(rows, i, 4),
-            delta: cell_i64(rows, i, 5),
-        })
+        out.push(cell_i64(rows, i, 0))
         i += 1
     }
     move out
@@ -412,7 +412,22 @@ priv fn q_gains(mut db: bsqlite.Database, extra: str, limit: i64) -> Vec<GainRow
         bsqlite.OwnedVal.text(t1),
         bsqlite.OwnedVal.Int(limit),
     ])?
-    gain_rows(rows)
+    let out: Vec<GainRow> = []
+    let i: u64 = 0
+    while i < rows.len() {
+        let spark = q_spark(mut db, cell_i64(rows, i, 6), cutoff.clone())?
+        out.push(GainRow {
+            name: cell_str(rows, i, 0),
+            dir: cell_str(rows, i, 1),
+            owner: cell_str(rows, i, 2),
+            repo: cell_str(rows, i, 3),
+            stars: cell_i64(rows, i, 4),
+            delta: cell_i64(rows, i, 5),
+            spark: move spark,
+        })
+        i += 1
+    }
+    move out
 }
 
 /// Biggest star gains between the two snapshots.
