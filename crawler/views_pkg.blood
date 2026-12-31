@@ -131,15 +131,13 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")
 <p class="sum">${p.summary}</p>
 """ }
     let meta_bits: Vec<html.Html> = []
-    if !p.bundled {
-        meta_bits.push(html"""
+    meta_bits.push(html"""
 <span>${star_ico()} <b>${fmt_commas(p.stars)}</b></span>
 """)
-        if p.latest_tag != "" {
-            meta_bits.push(html"""
+    if !p.bundled && p.latest_tag != "" {
+        meta_bits.push(html"""
 <span>latest tag <b>${p.latest_tag}</b></span>
 """)
-        }
     }
     meta_bits.push(html"""
 <span>pushed <b>${time_ago(d.now_ns, p.pushed_at)}</b></span>
