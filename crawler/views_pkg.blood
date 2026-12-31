@@ -9,6 +9,59 @@ pub struct PkgPageData {
     pub used_by: Vec<Card>
     pub dep_links: Vec<(str, str)>
     pub now_ns: i64
+    pub readme: str
+}
+
+/// Rewrites one attribute's relative URLs in rendered README HTML so
+/// images and links resolve against the GitHub repo. The markdown
+/// renderer HTML-escapes attribute values, so `"` safely bounds them.
+priv fn rewrite_attr(src: str, attr: str, base: str) -> str {
+    let marker = "$attr=\""
+    let parts = src.split(marker)
+    if parts.len() < 2 {
+        return src.clone()
+    }
+    let out = std.bytes.Bytes.with_capacity(src.len() + 256)
+    let first = true
+    for part in parts {
+        if first {
+            out.push_str(part)
+            first = false
+            continue
+        }
+        out.push_str(marker)
+        let segs = part.split("\"")
+        let url = segs[0]
+        let keep = url.starts_with("http://") || url.starts_with("https://")
+            || url.starts_with("mailto:") || url.starts_with("#") || url.starts_with("data:")
+            || url.starts_with("//")
+        if keep {
+            out.push_str(url)
+        } else {
+            let p = if url.starts_with("./") { url[2..url.len()] } else if url.starts_with("/") { url[1..url.len()] } else { url[0..url.len()] }
+            out.push_str(base)
+            out.push_str(p)
+        }
+        let i: u64 = 1
+        while i < segs.len() {
+            out.push_str("\"")
+            out.push_str(segs[i])
+            i += 1
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => src.clone() }
+}
+
+/// GFM-renders a README and roots its relative links and images at the
+/// package's directory on GitHub.
+priv fn readme_html(readme: str, full_name: str, dir: str) -> html.Html {
+    let rendered = md.to_html_with(readme, md.Options.gfm())
+    let prefix = if dir == "" { "" } else { "$dir/" }
+    let href_base = "https://github.com/$full_name/blob/HEAD/$prefix"
+    let src_base = "https://raw.githubusercontent.com/$full_name/HEAD/$prefix"
+    let out = rewrite_attr(rendered, "href", href_base)
+    let out2 = rewrite_attr(out, "src", src_base)
+    html.Html.raw_trusted(move out2)
 }
 
 priv fn dep_link_for(links: Vec<(str, str)>, name: str) -> str {
@@ -109,6 +162,11 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld_str</script>")
     let about = if p.doc == "" { html.Html.raw_trusted("") } else { html"""
 <h3>About</h3>
 <div class="doc-block">${p.doc}</div>
+""" }
+
+    let readme_sec = if d.readme == "" { html.Html.raw_trusted("") } else { html"""
+<h3>Readme</h3>
+<div class="readme">${readme_html(d.readme, p.full_name, p.dir)}</div>
 """ }
 
     let deps_html = if p.deps.len() == 0 { html.Html.raw_trusted("") } else {
@@ -249,6 +307,7 @@ ${sum_html}
 <pre class="snippet">${install}</pre>
 ${api_link}
 ${about}
+${readme_sec}
 ${deps_html}
 ${sibs}
 <h3>Manifest</h3>

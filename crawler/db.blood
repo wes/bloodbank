@@ -31,6 +31,21 @@ pub fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { Craw
             e => fail CrawlError.Db { msg: "schema: ${std.text.show(e)}" }
         }
     }
+    // Migration: readme column on packages (errors when it already exists).
+    let _ = db.exec("ALTER TABLE packages ADD COLUMN readme TEXT") catch {
+        e => { let _ = e; return }
+    }
+}
+
+/// Stores a package's README markdown ("" clears nothing — kept as-is).
+pub fn set_readme(mut db: bsqlite.Database, pkg_id: i64, readme: str) needs { std.sys.Fs } fails { CrawlError } {
+    if readme == "" {
+        return
+    }
+    db_run(mut db, "UPDATE packages SET readme = ? WHERE id = ?", [
+        bsqlite.OwnedVal.text(readme),
+        bsqlite.OwnedVal.Int(pkg_id),
+    ])?
 }
 
 /// Simple scalar query helper: first cell of the first row as i64.

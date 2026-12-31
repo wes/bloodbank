@@ -47,6 +47,27 @@ pub fn gh_api(path: str, jq: str) -> str needs { std.sys.Process } fails { Crawl
     out.stdout
 }
 
+/// Raw README markdown for a repo ("" dir) or a directory within it.
+/// Returns "" when there is none (gh exits nonzero on 404).
+pub fn fetch_readme(full_name: str, dir: str) -> str needs { std.sys.Process } {
+    let path = if dir == "" { "repos/$full_name/readme" } else { "repos/$full_name/readme/$dir" }
+    let cmd = std.sys.command("gh")
+    std.sys.arg(mut cmd, "api")
+    std.sys.arg(mut cmd, path)
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Accept: application/vnd.github.raw+json")
+    std.sys.timeout(mut cmd, 120 * SEC_NS)
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return ""
+        std.sys.Nonzero { .. } => return ""
+    }
+    // Keep pathological readmes out of the db and the renderer.
+    if out.stdout.len() > 300_000 {
+        return ""
+    }
+    out.stdout
+}
+
 /// Fetches repo metadata for `full_name` (e.g. "anomalyco/blood").
 pub fn fetch_repo(full_name: str) -> RepoMeta needs { std.sys.Process } fails { CrawlError } {
     let jq = "{full_name, owner: .owner.login, name, description: (.description // \"\"), stars: .stargazers_count, license: (.license.spdx_id // \"\"), default_branch, pushed_at: (.pushed_at // \"\"), fork}"

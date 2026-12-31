@@ -360,6 +360,15 @@ pub fn rebuild_fts(mut db: bsqlite.Database) needs { std.sys.Fs } fails { CrawlE
     db_run(mut db, "INSERT INTO packages_fts(rowid, name, summary, owner, repo) SELECT p.id, p.name, coalesce(p.summary, ''), r.owner, r.name FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0", [])?
 }
 
+/// README markdown for a package, "" when absent (also when the db
+/// predates the readme column — the query error is swallowed).
+pub fn q_readme(mut db: bsqlite.Database, pkg_id: i64) -> str needs { std.sys.Fs } {
+    let rows = db_query(mut db, "SELECT COALESCE(readme, '') FROM packages WHERE id = ?", [
+        bsqlite.OwnedVal.Int(pkg_id),
+    ]) catch { e => { let _ = e; return "" } }
+    cell_str(rows, 0, 0)
+}
+
 /// One row of the home page's "star gainers" / "breaking out" lists:
 /// a repo (shown via its representative package) and its star growth.
 pub struct GainRow {

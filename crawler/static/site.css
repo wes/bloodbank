@@ -1309,3 +1309,66 @@ code {
 .meta-row .meta-gh:hover {
 	color: var(--red-hot);
 }
+
+/* rendered package readme */
+.readme {
+	border: 1px solid var(--rule);
+	border-radius: 8px;
+	padding: 20px 24px;
+	margin-bottom: 26px;
+	font-size: 13.5px;
+	line-height: 1.75;
+	color: var(--text-dim);
+	overflow-wrap: anywhere;
+}
+.readme h1, .readme h2, .readme h3, .readme h4, .readme h5, .readme h6 {
+	color: var(--cream);
+	margin: 22px 0 10px;
+	line-height: 1.3;
+}
+.readme > :first-child {
+	margin-top: 0;
+}
+.readme > :last-child {
+	margin-bottom: 0;
+}
+.readme h1 { font-size: 19px; }
+.readme h2 { font-size: 16.5px; border-bottom: 1px solid var(--rule); padding-bottom: 6px; }
+.readme h3 { font-size: 14.5px; }
+.readme h4, .readme h5, .readme h6 { font-size: 13.5px; }
+.readme p { margin: 0 0 12px; }
+.readme a { color: var(--red-hot); }
+.readme a:hover { text-decoration: underline; }
+.readme code {
+	background: var(--panel);
+	border: 1px solid var(--rule);
+	border-radius: 4px;
+	padding: 1px 5px;
+	font-size: 12.5px;
+}
+.readme pre {
+	background: var(--panel);
+	border: 1px solid var(--rule);
+	border-radius: 6px;
+	padding: 13px 16px;
+	overflow-x: auto;
+	margin: 0 0 14px;
+}
+.readme pre code {
+	background: none;
+	border: 0;
+	padding: 0;
+}
+.readme ul, .readme ol { margin: 0 0 12px; padding-left: 24px; }
+.readme li { margin: 3px 0; }
+.readme blockquote {
+	border-left: 3px solid var(--rule-hot);
+	margin: 0 0 12px;
+	padding: 2px 0 2px 14px;
+	color: var(--text-faint);
+}
+.readme img { max-width: 100%; height: auto; border-radius: 4px; }
+.readme table { border-collapse: collapse; margin: 0 0 14px; display: block; overflow-x: auto; }
+.readme th, .readme td { border: 1px solid var(--rule); padding: 6px 11px; font-size: 12.5px; }
+.readme th { color: var(--text); background: var(--panel); }
+.readme hr { border: 0; border-top: 1px solid var(--rule); margin: 18px 0; }

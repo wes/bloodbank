@@ -136,6 +136,46 @@ pub fn main() -> u8 needs { std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys
         let _ = res
         return 0
     }
+    if args.len() >= 2 && args[0] == "readmes" {
+        let res = provide { std.sys.Host } {
+            let db = db_open(args[1].clone())?
+            defer bsqlite.Database.close(move db)
+            ensure_schema(mut db)?
+            let rows = db_query(mut db, "SELECT r.full_name, p.id, p.dir FROM packages p JOIN repos r ON r.id = p.repo_id WHERE r.mirror = 0 AND p.name IS NOT NULL AND COALESCE(p.readme, '') = '' ORDER BY r.full_name, length(p.dir)", [])?
+            let cur_repo = ""
+            let cur_root = ""
+            let done: u64 = 0
+            for i in 0..rows.len() {
+                let .Some(c0) = rows.cell(i, 0) else { continue }
+                let .Some(c1) = rows.cell(i, 1) else { continue }
+                let .Some(c2) = rows.cell(i, 2) else { continue }
+                let full = (c0.as_str() ?? "").clone()
+                let pid = c1.as_i64() ?? 0
+                let dir = (c2.as_str() ?? "").clone()
+                if full != cur_repo {
+                    cur_repo = full.clone()
+                    cur_root = fetch_readme(full.clone(), "")
+                }
+                let rm = if dir == "" { cur_root.clone() } else {
+                    let dirrm = fetch_readme(full.clone(), dir.clone())
+                    if dirrm == "" { cur_root.clone() } else { move dirrm }
+                }
+                if rm != "" {
+                    set_readme(mut db, pid, rm)?
+                    done += 1
+                    log("✓ $full $dir")
+                }
+            }
+            log("readmes stored: ${std.text.show(done)}")
+        } catch {
+            CrawlError.Http { msg } => { log("readmes: $msg"); return 1 }
+            CrawlError.Parse { msg } => { log("readmes: $msg"); return 1 }
+            CrawlError.Db { msg } => { log("readmes: $msg"); return 1 }
+        }
+        let _ = res
+        return 0
+    }
+
     if args.len() >= 3 && args[0] == "sql" {
         let res = provide { std.sys.Host } {
             let db = db_open(args[1].clone())?
