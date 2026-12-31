@@ -235,6 +235,18 @@ pub fn pkg_dirs(mut db: bsqlite.Database, repo_id: i64) -> Vec<(i64, str)> needs
     out
 }
 
+/// Known manifest paths for a repo — the refetch list when the capped
+/// code search no longer returns the repo's hits.
+pub fn pkg_paths(mut db: bsqlite.Database, repo_id: i64) -> Vec<str> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT path FROM packages WHERE repo_id = ? ORDER BY path", [bsqlite.OwnedVal.Int(repo_id)])?
+    let out: Vec<str> = []
+    for i in 0..rows.len() {
+        let .Some(c) = rows.cell(i, 0) else { continue }
+        out.push((c.as_str() ?? "").clone())
+    }
+    out
+}
+
 /// Marks toolchain mirrors: a non-canonical repo whose packages share >= 10
 /// names with bundled packages is a copy, not an ecosystem entry.
 pub fn mark_mirrors(mut db: bsqlite.Database) needs { std.sys.Fs } fails { CrawlError } {

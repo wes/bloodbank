@@ -84,9 +84,13 @@ pub fn fetch_latest_tag(full_name: str) -> str needs { std.sys.Process } fails {
 }
 
 /// One page of code-search hits for package.blood manifests (1-based page).
+/// Newest-indexed first: code search caps results at 1,000 and there are
+/// far more manifests than that (mirror repos vendor the toolchain's), so
+/// recency ordering is what keeps newly published packages discoverable.
+/// Repos already indexed are refreshed from the database regardless.
 pub fn search_page(page: u64) -> Vec<SearchHit> needs { std.sys.Process } fails { CrawlError } {
     let jq = "[.items[] | {repo: .repository.full_name, path}]"
-    let raw = gh_api("search/code?q=filename:package.blood&per_page=100&page=$page", jq)?
+    let raw = gh_api("search/code?q=filename:package.blood&sort=indexed&order=desc&per_page=100&page=$page", jq)?
     std.json.decode<Vec<SearchHit>>(raw) catch {
         e => fail .Parse { msg: "search page $page: ${e.format()}" }
     }

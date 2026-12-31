@@ -26,7 +26,9 @@ pub fn search_all() -> Vec<SearchHit> needs { std.sys.Process, std.sys.Clock, st
             hits.push(h.clone())
         }
         std.sys.Stdio.eprintln("[crawler] search page ${std.text.show(page)}: ${std.text.show(n)} hits")
-        if n < 100 {
+        // Code search returns short pages under load, so only an empty
+        // page ends the walk — there are far more hits than the cap.
+        if n == 0 {
             break
         }
         csleep(7) // code search: ~10 requests/min
@@ -79,8 +81,13 @@ pub fn crawl_repo(
         }
     }
 
+    // Manifests can only change with a push, so refetch them on the scan
+    // cadence; when the capped search gave no paths, use the known ones.
     let bundled = full == "anomalyco/blood"
-    for p in paths {
+    let mpaths: Vec<str> = if !needs_scan { [] } else if paths.len() > 0 { paths.clone() } else {
+        pkg_paths(mut db, repo_id)?
+    }
+    for p in mpaths {
         let raw = fetch_file(full, p) catch {
             CrawlError.Http { msg } => {
                 std.sys.Stdio.eprintln("[crawler]   ! $full/$p: $msg")
@@ -172,11 +179,23 @@ pub fn crawl_once(
         cur.push(h.path.clone())
         byrepo.insert(h.repo.clone(), cur)
     }
-    std.sys.Stdio.eprintln("[crawler] ${std.text.show(hits.len())} manifests across ${std.text.show(byrepo.len())} repos")
     let repos: Vec<str> = []
     for k in byrepo.keys_view() {
         repos.push(k.clone())
     }
+    // Search is capped at 1,000 hits, so known repos can fall out of it;
+    // refresh every non-mirror repo we already index regardless.
+    let known = db_query(mut db, "SELECT full_name FROM repos WHERE mirror = 0 ORDER BY full_name", [])?
+    let extra: u64 = 0
+    for i in 0..known.len() {
+        let .Some(c) = known.cell(i, 0) else { continue }
+        let full = (c.as_str() ?? "").clone()
+        if byrepo.lookup(full) is .None {
+            repos.push(full.clone())
+            extra += 1
+        }
+    }
+    std.sys.Stdio.eprintln("[crawler] ${std.text.show(hits.len())} manifests across ${std.text.show(byrepo.len())} repos (+${std.text.show(extra)} known)")
     let done: u64 = 0
     for full in repos {
         if limit > 0 && done >= limit {
