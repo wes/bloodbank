@@ -303,7 +303,7 @@ priv fn pulse_cell(
     label: str,
     delta: str,
 ) {
-    svg_doc.push_str(text_path(anton, mut scratch, 56.0, x, y, 1.0, value, "#fff3ec"))
+    svg_doc.push_str(text_path(anton, mut scratch, 56.0, x, y, 1.0, value, "#dc1f3a"))
     svg_doc.push_str(text_path(mono, mut scratch, 20.0, x, y + 34.0, 0.0, label, "#999999"))
     if delta != "" {
         let lw = text_width(mono, 20.0, 0.0, label)
