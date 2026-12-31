@@ -454,6 +454,84 @@ pub fn q_star_gainers(mut db: bsqlite.Database, limit: i64) -> Vec<GainRow> need
     q_gains(mut db, "", limit)?
 }
 
+/// One point of the whole-ecosystem time series (/pulse). A column the
+/// crawler could not know at the time (backfilled rows) is -1.
+pub struct PulsePoint {
+    pub ns: i64
+    pub packages: i64
+    pub repos: i64
+    pub blood_lines: i64
+    pub total_stars: i64
+    pub accounts: i64
+}
+
+/// Full stats history, oldest first. [] on a pre-migration database.
+pub fn q_pulse_series(mut db: bsqlite.Database) -> Vec<PulsePoint> needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT taken_at, COALESCE(packages, -1), COALESCE(repos, -1), COALESCE(blood_lines, -1), COALESCE(total_stars, -1), COALESCE(accounts, -1) FROM stats_snaps ORDER BY taken_at", []) catch {
+        CrawlError.Db { .. } => return []
+        e => fail e
+    }
+    let out: Vec<PulsePoint> = []
+    for i in 0..rows.len() {
+        let ts = std.time.parse_rfc3339(cell_str(rows, i, 0)) catch { e => { let _ = e; continue } }
+        out.push(PulsePoint {
+            ns: ts.ns,
+            packages: cell_i64(rows, i, 1),
+            repos: cell_i64(rows, i, 2),
+            blood_lines: cell_i64(rows, i, 3),
+            total_stars: cell_i64(rows, i, 4),
+            accounts: cell_i64(rows, i, 5),
+        })
+    }
+    move out
+}
+
+/// Live counters /pulse shows beyond SiteStats.
+pub struct PulseNow {
+    pub total_stars: i64
+    pub accounts: i64
+}
+
+pub fn q_pulse_now(mut db: bsqlite.Database) -> PulseNow needs { std.sys.Fs } fails { CrawlError } {
+    let rows = db_query(mut db, "SELECT coalesce(sum(stars), 0), count(DISTINCT owner) FROM repos WHERE mirror = 0", [])?
+    PulseNow { total_stars: cell_i64(rows, 0, 0), accounts: cell_i64(rows, 0, 1) }
+}
+
+/// A repo newly discovered by the crawler (first star snapshot inside
+/// the window), shown on /pulse as "fresh blood".
+pub struct FreshRow {
+    pub owner: str
+    pub repo: str
+    pub dir: str
+    pub name: str
+    pub stars: i64
+    pub first_seen: str
+}
+
+pub fn q_fresh_finds(mut db: bsqlite.Database, cutoff: str, limit: i64) -> Vec<FreshRow> needs { std.sys.Fs } fails { CrawlError } {
+    // The oldest snapshot is when tracking began, not when those repos
+    // were discovered — the cold-start cohort is excluded.
+    let rows = db_query(mut db, "SELECT p.name, p.dir, r.owner, r.name AS repo, r.stars, MIN(s.taken_at) AS first_seen FROM repos r JOIN star_snaps s ON s.repo_id = r.id JOIN (SELECT *, ROW_NUMBER() OVER (PARTITION BY repo_id ORDER BY length(dir), dir) AS rn FROM packages WHERE name IS NOT NULL AND bundled = 0) p ON p.repo_id = r.id AND p.rn = 1 WHERE r.mirror = 0 GROUP BY r.id HAVING first_seen > ? AND first_seen > (SELECT MIN(taken_at) FROM star_snaps) ORDER BY first_seen DESC, r.stars DESC LIMIT ?", [
+        bsqlite.OwnedVal.text(cutoff),
+        bsqlite.OwnedVal.Int(limit),
+    ]) catch {
+        CrawlError.Db { .. } => return []
+        e => fail e
+    }
+    let out: Vec<FreshRow> = []
+    for i in 0..rows.len() {
+        out.push(FreshRow {
+            name: cell_str(rows, i, 0),
+            dir: cell_str(rows, i, 1),
+            owner: cell_str(rows, i, 2),
+            repo: cell_str(rows, i, 3),
+            stars: cell_i64(rows, i, 4),
+            first_seen: cell_str(rows, i, 5),
+        })
+    }
+    move out
+}
+
 /// Fast growers that are still small (under 500 stars).
 pub fn q_breaking_out(mut db: bsqlite.Database, limit: i64) -> Vec<GainRow> needs { std.sys.Fs } fails { CrawlError } {
     q_gains(mut db, "AND s1.stars < 500", limit)?

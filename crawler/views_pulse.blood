@@ -1,0 +1,453 @@
+// /pulse — the blood ecosystem analytics page: whole-ecosystem time
+// series (stats_snaps), weekly movers, freshly discovered repos, and a
+// share card whose numbers are always current.
+namespace crawler
+
+pub struct PulseData {
+    pub stats: SiteStats
+    pub now: PulseNow
+    pub series: Vec<PulsePoint>
+    pub gainers: Vec<GainRow>
+    pub fresh: Vec<FreshRow>
+    pub now_ns: i64
+}
+
+priv const DAY_NS: i64 = 86_400_000_000_000
+priv const WEEK_NS: i64 = 604_800_000_000_000
+
+// ---------- small formatting helpers ----------
+
+/// Compact axis numbers: 64855481 -> "64.8M", 61234 -> "61.2K".
+pub fn fmt_compact(n: i64) -> str {
+    if n >= 100_000_000 {
+        return "${std.text.show((n + 500_000) / 1_000_000)}M"
+    }
+    if n >= 1_000_000 {
+        let r = (n + 50_000) / 100_000
+        return "${std.text.show(r / 10)}.${std.text.show(r % 10)}M"
+    }
+    if n >= 100_000 {
+        return "${std.text.show((n + 500) / 1000)}K"
+    }
+    if n >= 10_000 {
+        let r = (n + 50) / 100
+        return "${std.text.show(r / 10)}.${std.text.show(r % 10)}K"
+    }
+    fmt_commas(n)
+}
+
+priv fn month_name(mm: str) -> str {
+    if mm == "01" { return "jan" }
+    if mm == "02" { return "feb" }
+    if mm == "03" { return "mar" }
+    if mm == "04" { return "apr" }
+    if mm == "05" { return "may" }
+    if mm == "06" { return "jun" }
+    if mm == "07" { return "jul" }
+    if mm == "08" { return "aug" }
+    if mm == "09" { return "sep" }
+    if mm == "10" { return "oct" }
+    if mm == "11" { return "nov" }
+    if mm == "12" { return "dec" }
+    "?"
+}
+
+/// "dec 31" from a wall-clock ns timestamp.
+pub fn short_date(ns: i64) -> str {
+    let iso = std.time.format_rfc3339(std.time.Timestamp { ns })
+    if iso.len() < 10 {
+        return "—"
+    }
+    let day = if iso[8..9] == "0" { iso[9..10].clone() } else { iso[8..10].clone() }
+    "${month_name(iso[5..7])} $day"
+}
+
+/// "2 hours ago" / "34 minutes ago" / falls back to time_ago for days.
+priv fn rel_time(now_ns: i64, ns: i64) -> str {
+    let d = now_ns - ns
+    if d < 0 {
+        return "just now"
+    }
+    if d < 3_600_000_000_000 {
+        let m = d / 60_000_000_000
+        if m <= 1 { return "just now" }
+        return "${std.text.show(m)} minutes ago"
+    }
+    if d < DAY_NS {
+        let h = d / 3_600_000_000_000
+        if h == 1 { return "an hour ago" }
+        return "${std.text.show(h)} hours ago"
+    }
+    time_ago(now_ns, std.time.format_rfc3339(std.time.Timestamp { ns }))
+}
+
+/// Percent-encodes a URL query component.
+priv fn url_encode(s: str) -> str {
+    let out = std.text.with_capacity(s.len() * 2)
+    std.enc.push_percent(mut out, s, std.enc.PercentSet.Component)
+    out
+}
+
+// ---------- series plumbing ----------
+
+/// One metric's (ns, value) points, backfill gaps (-1) skipped.
+/// which: 0 packages, 1 repos, 2 blood_lines, 3 total_stars, 4 accounts.
+pub fn metric_pts(series: Vec<PulsePoint>, which: u64) -> Vec<(i64, i64)> {
+    let out: Vec<(i64, i64)> = []
+    for p in series {
+        let v = if which == 0 { p.packages }
+            else if which == 1 { p.repos }
+            else if which == 2 { p.blood_lines }
+            else if which == 3 { p.total_stars }
+            else { p.accounts }
+        if v >= 0 {
+            out.push((p.ns, v))
+        }
+    }
+    move out
+}
+
+/// Growth vs the newest point at least a week older than the last one
+/// (or the oldest point when history is still short).
+pub struct DeltaInfo {
+    pub has: bool
+    pub amount: i64
+    pub span_ns: i64
+}
+
+pub fn delta_week(pts: Vec<(i64, i64)>) -> DeltaInfo {
+    if pts.len() < 2 {
+        return DeltaInfo { has: false, amount: 0, span_ns: 0 }
+    }
+    let last = pts[pts.len() - 1]
+    let target = last.0 - WEEK_NS
+    let base = pts[0]
+    for p in pts {
+        if p.0 <= target {
+            base = p
+        }
+    }
+    DeltaInfo { has: true, amount: last.1 - base.1, span_ns: last.0 - base.0 }
+}
+
+priv fn delta_label(d: DeltaInfo) -> str {
+    let days = d.span_ns / DAY_NS
+    if days >= 6 { "this week" } else if days >= 1 { "in ${std.text.show(days)}d" } else { "today" }
+}
+
+/// "+1,234 this week", or "" when there is nothing to say.
+pub fn fmt_delta_str(d: DeltaInfo) -> str {
+    if !d.has || d.amount == 0 {
+        return ""
+    }
+    let sign = if d.amount > 0 { "+" } else { "" }
+    "$sign${fmt_commas(d.amount)} ${delta_label(d)}"
+}
+
+priv fn delta_html(d: DeltaInfo) -> html.Html {
+    let s = fmt_delta_str(d)
+    if s == "" {
+        return html.Html.raw_trusted("")
+    }
+    html"""
+<span class="v-delta">${s}</span>
+"""
+}
+
+// ---------- chart ----------
+
+priv const CH_W: i64 = 560
+priv const CH_H: i64 = 232
+priv const CH_X0: i64 = 12
+priv const CH_X1: i64 = 548
+priv const CH_Y0: i64 = 20
+priv const CH_Y1: i64 = 196
+
+/// One metric's area chart as inline SVG. Numbers-only output, so
+/// raw_trusted is safe. Points carry data for the hover crosshair.
+priv fn pulse_chart(pts: Vec<(i64, i64)>) -> html.Html {
+    if pts.len() < 2 {
+        return html.Html.raw_trusted("<div class=\"cc-empty\">not enough history yet — a new point lands every crawl (6h)</div>")
+    }
+    let t0 = pts[0].0
+    let t1 = pts[pts.len() - 1].0
+    let lo = pts[0].1
+    let hi = pts[0].1
+    for p in pts {
+        if p.1 < lo { lo = p.1 }
+        if p.1 > hi { hi = p.1 }
+    }
+    let pad = if (hi - lo) / 12 > 1 { (hi - lo) / 12 } else { 1 }
+    let dlo = lo - pad
+    let dhi = hi + pad
+    let secs = if (t1 - t0) / 1_000_000_000 > 0 { (t1 - t0) / 1_000_000_000 } else { 1 }
+
+    let line = std.bytes.Bytes.with_capacity(pts.len() * 14)
+    let area = std.bytes.Bytes.with_capacity(pts.len() * 14 + 32)
+    let data = std.bytes.Bytes.with_capacity(pts.len() * 28)
+    let first = true
+    let lastx: i64 = CH_X0
+    let lasty: i64 = CH_Y1
+    for p in pts {
+        let x = CH_X0 + ((p.0 - t0) / 1_000_000_000) * (CH_X1 - CH_X0) / secs
+        let y = CH_Y1 - (p.1 - dlo) * (CH_Y1 - CH_Y0) / (dhi - dlo)
+        if first {
+            line.push_str("M${std.text.show(x)} ${std.text.show(y)}")
+            area.push_str("M${std.text.show(x)} ${std.text.show(CH_Y1)}L${std.text.show(x)} ${std.text.show(y)}")
+        } else {
+            line.push_str("L${std.text.show(x)} ${std.text.show(y)}")
+            area.push_str("L${std.text.show(x)} ${std.text.show(y)}")
+            data.push_str("|")
+        }
+        data.push_str("${std.text.show(x)}:${std.text.show(y)}:${std.text.show(p.0 / 1_000_000)}:${std.text.show(p.1)}")
+        first = false
+        lastx = x
+        lasty = y
+    }
+    area.push_str("L${std.text.show(lastx)} ${std.text.show(CH_Y1)}Z")
+    let dline = line.to_str() catch { std.Malformed { .. } => "" }
+    let darea = area.to_str() catch { std.Malformed { .. } => "" }
+    let dpts = data.to_str() catch { std.Malformed { .. } => "" }
+
+    let svg = std.bytes.Bytes.with_capacity(2048)
+    svg.push_str("<svg class=\"pchart\" viewBox=\"0 0 ${std.text.show(CH_W)} ${std.text.show(CH_H)}\" preserveAspectRatio=\"none\" data-pts=\"$dpts\" role=\"img\">")
+    // recessive grid: three horizontals
+    let g: i64 = 0
+    while g < 3 {
+        let gy = CH_Y0 + g * (CH_Y1 - CH_Y0) / 2
+        svg.push_str("<line class=\"pgrid\" x1=\"${std.text.show(CH_X0)}\" y1=\"${std.text.show(gy)}\" x2=\"${std.text.show(CH_X1)}\" y2=\"${std.text.show(gy)}\"/>")
+        g += 1
+    }
+    svg.push_str("<path class=\"parea\" d=\"$darea\"/>")
+    svg.push_str("<path class=\"pline\" d=\"$dline\"/>")
+    svg.push_str("<circle class=\"pend\" cx=\"${std.text.show(lastx)}\" cy=\"${std.text.show(lasty)}\" r=\"3.5\"/>")
+    // axis labels: domain top/bottom at left, first/last date at bottom
+    svg.push_str("<text class=\"plab\" x=\"${std.text.show(CH_X0 + 2)}\" y=\"${std.text.show(CH_Y0 - 6)}\">${fmt_compact(dhi)}</text>")
+    svg.push_str("<text class=\"plab\" x=\"${std.text.show(CH_X0 + 2)}\" y=\"${std.text.show(CH_Y1 + 14)}\">${fmt_compact(dlo)}</text>")
+    svg.push_str("<text class=\"plab pdate\" x=\"${std.text.show(CH_X0 + 2)}\" y=\"${std.text.show(CH_H - 4)}\">${short_date(t0)}</text>")
+    svg.push_str("<text class=\"plab pdate pright\" x=\"${std.text.show(CH_X1)}\" y=\"${std.text.show(CH_H - 4)}\">${short_date(t1)}</text>")
+    // hover layer (driven by the inline script)
+    svg.push_str("<line class=\"phair\" x1=\"0\" y1=\"${std.text.show(CH_Y0)}\" x2=\"0\" y2=\"${std.text.show(CH_Y1)}\"/>")
+    svg.push_str("<circle class=\"phdot\" cx=\"0\" cy=\"0\" r=\"4\"/>")
+    svg.push_str("</svg>")
+    html.Html.raw_trusted(svg.to_str() catch { std.Malformed { .. } => "" })
+}
+
+priv fn chart_card(title: str, unit: str, pts: Vec<(i64, i64)>) -> html.Html {
+    let cur = if pts.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<span class="cc-cur">${fmt_commas(pts[pts.len() - 1].1)}</span>
+"""
+    }
+    html"""
+<div class="chart-card" data-unit="${unit}">
+<div class="cc-head"><h3>${title}</h3>${cur}</div>
+${pulse_chart(pts)}
+<div class="ptip" aria-hidden="true"></div>
+</div>
+"""
+}
+
+// ---------- page sections ----------
+
+priv fn vital(label: str, value: i64, d: DeltaInfo, big: bool) -> html.Html {
+    let cls = if big { "vital v-big" } else { "vital" }
+    html"""
+<div class="${cls}">
+<span class="v-num">${fmt_commas(value)}</span>
+<span class="v-label">${label}</span>
+${delta_html(d)}
+</div>
+"""
+}
+
+priv fn mover_rows(rows: Vec<GainRow>) -> html.Html {
+    let frags: Vec<html.Html> = []
+    let rank: u64 = 1
+    for g in rows {
+        let href = pkg_href(g.owner, g.repo, g.dir)
+        frags.push(html"""
+<a class="gain-row" href="${href}"><span class="p-rank">${std.text.show(rank)}</span><img class="pkg-ico g-ico" src="https://github.com/${g.owner}.png?size=48" alt="" loading="lazy" decoding="async"><span class="g-name">${g.repo}</span><span class="g-repo">${g.owner}</span>${spark_svg(g.spark.clone())}<span class="g-delta">+${fmt_commas(g.delta)}</span></a>
+""")
+        rank += 1
+    }
+    html.join(frags, html.Html.raw_trusted("\n"))
+}
+
+priv fn fresh_rows(rows: Vec<FreshRow>, now_ns: i64) -> html.Html {
+    let frags: Vec<html.Html> = []
+    for f in rows {
+        let href = pkg_href(f.owner, f.repo, f.dir)
+        let ts = std.time.parse_rfc3339(f.first_seen) catch { e => { let _ = e; std.time.Timestamp { ns: now_ns } } }
+        frags.push(html"""
+<a class="gain-row" href="${href}"><img class="pkg-ico g-ico" src="https://github.com/${f.owner}.png?size=48" alt="" loading="lazy" decoding="async"><span class="g-name">${f.name}</span><span class="g-repo">${f.owner}/${f.repo}</span><span class="f-when">${rel_time(now_ns, ts.ns)}</span><span class="g-delta">${star_ico()} ${fmt_commas(f.stars)}</span></a>
+""")
+    }
+    html.join(frags, html.Html.raw_trusted("\n"))
+}
+
+priv const EKG_PATH: str = "M0 14 H26 L32 14 37 5 42 22 47 14 H72 L78 10 82 14 H104 L109 7 113 19 117 14 H140"
+
+/// The crosshair/tooltip script: pure numbers in, textContent out.
+priv const PULSE_JS: str = """
+document.querySelectorAll('.chart-card').forEach(function(card){
+  var svg = card.querySelector('.pchart'); if(!svg) return;
+  var pts = (svg.dataset.pts||'').split('|').filter(Boolean).map(function(s){return s.split(':').map(Number)});
+  if(pts.length<2) return;
+  var tip = card.querySelector('.ptip');
+  var hair = svg.querySelector('.phair');
+  var dot = svg.querySelector('.phdot');
+  var unit = card.dataset.unit||'';
+  function hide(){ tip.style.opacity=0; hair.style.opacity=0; dot.style.opacity=0; }
+  svg.addEventListener('pointerleave', hide);
+  svg.addEventListener('pointermove', function(e){
+    var r = svg.getBoundingClientRect();
+    var vx = (e.clientX-r.left)*(560/r.width);
+    var best = pts[0];
+    for(var i=1;i<pts.length;i++){ if(Math.abs(pts[i][0]-vx)<Math.abs(best[0]-vx)) best=pts[i]; }
+    hair.setAttribute('x1',best[0]); hair.setAttribute('x2',best[0]); hair.style.opacity=1;
+    dot.setAttribute('cx',best[0]); dot.setAttribute('cy',best[1]); dot.style.opacity=1;
+    var d = new Date(best[2]);
+    var mo = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'][d.getMonth()];
+    tip.textContent = best[3].toLocaleString('en-US')+(unit?' '+unit:'')+' — '+mo+' '+d.getDate()+', '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+    tip.style.opacity=1;
+    var cr = card.getBoundingClientRect();
+    var lx = e.clientX-cr.left+12;
+    if(lx+tip.offsetWidth+8>cr.width) lx = e.clientX-cr.left-tip.offsetWidth-12;
+    tip.style.left=lx+'px';
+    tip.style.top=(e.clientY-cr.top-30)+'px';
+  });
+});
+"""
+
+pub fn pulse_page(d: PulseData) -> str {
+    let pk = metric_pts(d.series, 0)
+    let rp = metric_pts(d.series, 1)
+    let ln = metric_pts(d.series, 2)
+    let st = metric_pts(d.series, 3)
+    let ac = metric_pts(d.series, 4)
+    let d_pk = delta_week(pk.clone())
+    let d_rp = delta_week(rp.clone())
+    let d_ln = delta_week(ln.clone())
+    let d_st = delta_week(st.clone())
+    let d_ac = delta_week(ac.clone())
+
+    let datestamp = og_datestamp(d.now_ns)
+    let head = seo_head(
+        "the pulse — live stats of the blood ecosystem · bloodbank",
+        "Live vitals of the Blood programming language ecosystem: ${fmt_commas(d.stats.packages)} packages, ${fmt_commas(d.stats.repos)} community repos, ${fmt_commas(d.stats.blood_lines)} lines of blood across ${fmt_commas(d.now.accounts)} accounts. Re-measured every 6 hours.",
+        "$BASE_URL/pulse",
+        "$BASE_URL/og/pulse/$datestamp.png")
+
+    let measured = if d.series.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<span class="p-measured">last measured ${rel_time(d.now_ns, d.series[d.series.len() - 1].ns)}</span>
+"""
+    }
+    let ekg = html.Html.raw_trusted("<svg class=\"ekg\" viewBox=\"0 0 140 28\" width=\"140\" height=\"28\" aria-hidden=\"true\"><path d=\"$EKG_PATH\" fill=\"none\" stroke=\"#dc1f3a\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>")
+
+    let movers = if d.gainers.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<div class="p-col"><h2>Movers this week</h2><p class="gain-note">stars gained, crawl over crawl</p><div class="gain-list">${mover_rows(d.gainers)}</div></div>
+"""
+    }
+    let fresh = if d.fresh.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<div class="p-col"><h2>Fresh blood</h2><p class="gain-note">repos first seen by the crawler this week</p><div class="gain-list">${fresh_rows(d.fresh, d.now_ns)}</div></div>
+"""
+    }
+    let lists = if d.gainers.len() == 0 && d.fresh.len() == 0 { html.Html.raw_trusted("") } else {
+        html"""
+<section class="band"><div class="wrap"><div class="gain-cols">
+${movers}
+${fresh}
+</div></div></section>
+"""
+    }
+
+    let tweet = url_encode("the blood ecosystem right now — ${fmt_commas(d.stats.packages)} packages · ${fmt_commas(d.stats.repos)} community repos · ${fmt_commas(d.stats.blood_lines)} lines of blood. $BASE_URL/pulse")
+
+    let body = html"""
+<div class="pulse-hero"><div class="wrap">
+<div class="p-kicker">${ekg}<span>live vitals · re-measured every 6 hours</span>${measured}</div>
+<h1>the pulse</h1>
+<p class="sub">the <span class="stamp">whole</span> blood ecosystem, measured crawl by crawl: every package, repo, star and line of blood on github.</p>
+<div class="vitals">
+${vital("lines of blood", d.stats.blood_lines, d_ln, true)}
+${vital("packages", d.stats.packages, d_pk, false)}
+${vital("community repos", d.stats.repos, d_rp, false)}
+${vital("stars tracked", d.now.total_stars, d_st, false)}
+${vital("accounts building", d.now.accounts, d_ac, false)}
+</div>
+</div></div>
+<section class="band"><div class="wrap"><h2>Growth</h2><div class="chart-grid">
+${chart_card("packages", "packages", pk)}
+${chart_card("community repos", "repos", rp)}
+${chart_card("lines of blood", "lines", ln)}
+${chart_card("stars tracked", "stars", st)}
+</div></div></section>
+${lists}
+<section class="band pulse-share"><div class="wrap">
+<h2>Spread it</h2>
+<p class="p-share-note">this page and its share card re-measure themselves every 6 hours — post the link any day and the numbers are that day's. <a href="/pulse.json">raw data ↗</a></p>
+<div class="p-share-row">
+<a class="p-share-btn" href="https://twitter.com/intent/tweet?text=${tweet}" target="_blank" rel="noreferrer">post the pulse ↗</a>
+<code class="p-share-url">bloodbank.sh/pulse</code>
+</div>
+</div></section>
+${html.Html.raw_trusted("<script>$PULSE_JS</script>")}
+"""
+    layout(head, body, false)
+}
+
+/// YYYYMMDD from a wall-clock ns timestamp — the OG card URL's daily
+/// cache-buster, so re-shared links pick up a fresh image.
+pub fn og_datestamp(ns: i64) -> str {
+    let iso = std.time.format_rfc3339(std.time.Timestamp { ns })
+    if iso.len() < 10 {
+        return "0"
+    }
+    "${iso[0..4]}${iso[5..7]}${iso[8..10]}"
+}
+
+/// {"generated":...,"points":[...]} — the raw series for the community.
+pub fn build_pulse_json(series: Vec<PulsePoint>, generated: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("{\"generated\":${jstr(generated)},\"interval\":\"per crawl (~6h)\",\"points\":[")
+    let first = true
+    for p in series {
+        if !first {
+            out.push_str(",")
+        }
+        first = false
+        out.push_str("{\"t\":${jstr(std.time.format_rfc3339(std.time.Timestamp { ns: p.ns }))}")
+        out.push_str(",\"packages\":${if p.packages < 0 { "null" } else { std.text.show(p.packages) }}")
+        out.push_str(",\"repos\":${if p.repos < 0 { "null" } else { std.text.show(p.repos) }}")
+        out.push_str(",\"blood_lines\":${if p.blood_lines < 0 { "null" } else { std.text.show(p.blood_lines) }}")
+        out.push_str(",\"total_stars\":${if p.total_stars < 0 { "null" } else { std.text.show(p.total_stars) }}")
+        out.push_str(",\"accounts\":${if p.accounts < 0 { "null" } else { std.text.show(p.accounts) }}}")
+    }
+    out.push_str("]}")
+    out.to_str() catch { std.Malformed { .. } => "{}" }
+}
+
+test "fmt_compact tiers" {
+    assert fmt_compact(913) == "913"
+    assert fmt_compact(61_234) == "61.2K"
+    assert fmt_compact(64_855_481) == "64.9M"
+    assert fmt_compact(123_456_789) == "123M"
+}
+
+test "delta_week picks a week-old base" {
+    let day: i64 = 86_400_000_000_000
+    let pts: Vec<(i64, i64)> = [(0, 100), (3 * day, 110), (8 * day, 130), (9 * day, 140)]
+    let d = delta_week(pts)
+    assert d.has
+    // base is 3*day (newest point <= 9d-7d=2d? no: <= 2*day is 0) -> base 0
+    assert d.amount == 40
+}
+
+test "og_datestamp shape" {
+    let s = og_datestamp(1_767_139_200_000_000_000)
+    assert s.len() == 8
+}

@@ -215,6 +215,7 @@ pub fn crawl_once(
     rebuild_fts(mut db)?
     let now_ns = std.sys.Clock.wall().ns
     record_star_snaps(mut db, std.time.format_rfc3339(std.time.Timestamp { ns: now_ns }))?
+    record_stats_snap(mut db, std.time.format_rfc3339(std.time.Timestamp { ns: now_ns }))?
     let cutoff = std.time.format_rfc3339(std.time.Timestamp { ns: now_ns - SNAP_KEEP_NS })
     db_run(mut db, "DELETE FROM star_snaps WHERE taken_at < ?", [bsqlite.OwnedVal.text(cutoff)])?
     let repos_n = db_count(mut db, "SELECT count(*) FROM repos")?

@@ -104,6 +104,7 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <header class="site"><div class="wrap">
 <a href="/" class="logo">${drop}<span class="mark">bloodbank</span></a>
 <nav class="main">
+<a href="/pulse">Pulse</a>
 <a href="/bundled">Toolchain</a>
 <a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org <span class="ext">↗</span></a>
 <a href="/docs">Docs</a>
@@ -118,7 +119,7 @@ pub fn layout(head: html.Html, body: html.Html, is_home: bool) -> str {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="theme-color" content="#0a0a0a">
-<link rel="stylesheet" href="/assets/site.css?v=9">
+<link rel="stylesheet" href="/assets/site.css?v=10">
 <link rel="alternate" type="application/rss+xml" title="bloodbank — new &amp; updated Blood packages" href="${BASE_URL}/feed.xml">
 <link rel="search" type="application/opensearchdescription+xml" title="bloodbank" href="${BASE_URL}/opensearch.xml">
 <script defer src="https://umami.limehosting.com/script.js" data-website-id="14cd8e95-035b-4e8b-9327-4c7eefbe2e9f"></script>
@@ -204,7 +205,7 @@ pub fn cards_grid(cards: Vec<Card>) -> html.Html {
 
 /// A tiny inline-SVG line chart of a repo's star history (built from
 /// numbers only, so raw_trusted is safe).
-priv fn spark_svg(vals: Vec<i64>) -> html.Html {
+pub fn spark_svg(vals: Vec<i64>) -> html.Html {
     if vals.len() < 2 {
         return html.Html.raw_trusted("")
     }
@@ -314,6 +315,7 @@ ${html.Html.raw_trusted("<script type=\"application/ld+json\">$ld</script>")}
 <span><b>${std.text.show(stats.repos)}</b> community repos</span>
 <span><b>${std.text.show(stats.bundled)}</b> bundled with the toolchain</span>
 ${lines_stat}
+<span><a class="pulse-link" href="/pulse">the pulse →</a></span>
 <span><a href="https://blood-lang.org" target="_blank" rel="noreferrer">blood-lang.org <span class="ext">↗</span></a></span>
 </div>
 </div></div>

@@ -34,6 +34,13 @@ pub fn ensure_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { Craw
     // Migrations: each errors harmlessly once applied.
     migrate(mut db, "ALTER TABLE packages ADD COLUMN readme TEXT")
     migrate(mut db, "ALTER TABLE packages ADD COLUMN readme_dir TEXT")
+    // Whole-ecosystem time series for /pulse. Unlike star_snaps it is
+    // never pruned: one small row per crawl, kept forever.
+    migrate(mut db, "CREATE TABLE IF NOT EXISTS stats_snaps (taken_at TEXT PRIMARY KEY, packages INTEGER, repos INTEGER, bundled INTEGER, blood_lines INTEGER, total_stars INTEGER, accounts INTEGER)")
+    // Backfill from star history: only repos + stars are knowable for the
+    // past, the other columns stay NULL there. INSERT OR IGNORE keeps it
+    // idempotent and never overwrites a full row the crawler recorded.
+    migrate(mut db, "INSERT OR IGNORE INTO stats_snaps (taken_at, repos, total_stars) SELECT s.taken_at, COUNT(*), SUM(s.stars) FROM star_snaps s JOIN repos r ON r.id = s.repo_id AND r.mirror = 0 GROUP BY s.taken_at")
 }
 
 /// Runs one additive migration, ignoring the error a re-run raises.
@@ -104,6 +111,13 @@ pub fn db_run(
 /// for the "star gainers" and "breaking out" lists.
 pub fn record_star_snaps(mut db: bsqlite.Database, ts: str) needs { std.sys.Fs } fails { CrawlError } {
     db_run(mut db, "INSERT OR REPLACE INTO star_snaps (repo_id, taken_at, stars) SELECT id, ?, stars FROM repos", [bsqlite.OwnedVal.text(ts)])?
+}
+
+/// Records one whole-ecosystem stats row per crawl, for /pulse. The
+/// column definitions mirror q_stats so the series and the live hero
+/// numbers agree.
+pub fn record_stats_snap(mut db: bsqlite.Database, ts: str) needs { std.sys.Fs } fails { CrawlError } {
+    db_run(mut db, "INSERT OR REPLACE INTO stats_snaps (taken_at, packages, repos, bundled, blood_lines, total_stars, accounts) SELECT ?, (SELECT count(*) FROM packages p JOIN repos r ON r.id = p.repo_id WHERE p.name IS NOT NULL AND r.mirror = 0), (SELECT count(*) FROM repos WHERE mirror = 0), (SELECT count(*) FROM packages WHERE bundled = 1), (SELECT coalesce(sum(loc), 0) FROM repos WHERE mirror = 0), (SELECT coalesce(sum(stars), 0) FROM repos WHERE mirror = 0), (SELECT count(DISTINCT owner) FROM repos WHERE mirror = 0)", [bsqlite.OwnedVal.text(ts)])?
 }
 
 /// Upserts a repo row, returning its id.

@@ -272,6 +272,145 @@ pub fn render_og(spec: OgSpec, fonts: OgFonts) -> Vec<u8> fails { CrawlError } {
     }
 }
 
+/// Everything the /pulse share card shows. Deltas arrive pre-formatted
+/// ("+125 this week", or "" to hide).
+pub struct PulseOg {
+    pub date_label: str
+    pub lines: i64
+    pub lines_delta: str
+    pub packages: i64
+    pub packages_delta: str
+    pub repos: i64
+    pub repos_delta: str
+    pub stars: i64
+    pub stars_delta: str
+    pub accounts: i64
+    pub spark: Vec<(i64, i64)>
+}
+
+priv const PULSE_EKG: str = "M0 14 H26 L32 14 37 5 42 22 47 14 H72 L78 10 82 14 H104 L109 7 113 19 117 14 H140"
+
+/// One stat cell: big number, then label + optional green delta under it.
+priv fn pulse_cell(
+    mut svg_doc: std.bytes.Bytes,
+    anton: text.font.Face,
+    mono: text.font.Face,
+    mono_sb: text.font.Face,
+    mut scratch: text.font.Scratch,
+    x: f64,
+    y: f64,
+    value: str,
+    label: str,
+    delta: str,
+) {
+    svg_doc.push_str(text_path(anton, mut scratch, 56.0, x, y, 1.0, value, "#fff3ec"))
+    svg_doc.push_str(text_path(mono, mut scratch, 20.0, x, y + 34.0, 0.0, label, "#999999"))
+    if delta != "" {
+        let lw = text_width(mono, 20.0, 0.0, label)
+        svg_doc.push_str(text_path(mono_sb, mut scratch, 20.0, x + lw + 18.0, y + 34.0, 0.0, delta, "#5fb36a"))
+    }
+}
+
+/// Renders the /pulse share card: the live numbers plus a growth line.
+pub fn render_pulse_og(d: PulseOg, fonts: OgFonts) -> Vec<u8> fails { CrawlError } {
+    let anton = text.font.Face.from_bytes(fonts.anton.view_of()) catch {
+        e => fail CrawlError.Parse { msg: "anton: ${text.font.Error.message(e)}" }
+    }
+    let mono = text.font.Face.from_bytes(fonts.mono.view_of()) catch {
+        e => fail CrawlError.Parse { msg: "mono: ${text.font.Error.message(e)}" }
+    }
+    let mono_sb = text.font.Face.from_bytes(fonts.mono_semibold.view_of()) catch {
+        e => fail CrawlError.Parse { msg: "mono-sb: ${text.font.Error.message(e)}" }
+    }
+    let scratch = text.font.Scratch.new()
+
+    let svg_doc = std.bytes.Bytes.with_capacity(65536)
+    svg_doc.push_str("<svg width=\"1200\" height=\"630\" viewBox=\"0 0 1200 630\" xmlns=\"http://www.w3.org/2000/svg\">")
+    svg_doc.push_str("<rect width=\"1200\" height=\"630\" fill=\"#0a0a0a\"/>")
+    svg_doc.push_str("<rect x=\"0\" y=\"0\" width=\"1200\" height=\"6\" fill=\"#dc1f3a\"/>")
+
+    // header: drop + wordmark left, date right
+    svg_doc.push_str("<g transform=\"translate(96, 46) scale(1.2)\"><path d=\"$OG_DROP\" fill=\"#dc1f3a\"/></g>")
+    svg_doc.push_str(text_path(anton, mut scratch, 30.0, 140.0, 80.0, 1.0, "BLOODBANK", "#dc1f3a"))
+    let dw = text_width(mono, 20.0, 0.0, d.date_label)
+    svg_doc.push_str(text_path(mono, mut scratch, 20.0, 1104.0 - dw, 78.0, 0.0, d.date_label, "#666666"))
+
+    // title + ekg trace
+    svg_doc.push_str(text_path(anton, mut scratch, 84.0, 92.0, 196.0, 1.0, "THE PULSE", "#fff3ec"))
+    svg_doc.push_str("<g transform=\"translate(590, 136) scale(2.4)\"><path d=\"$PULSE_EKG\" fill=\"none\" stroke=\"#dc1f3a\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></g>")
+    svg_doc.push_str(text_path(mono, mut scratch, 22.0, 96.0, 238.0, 0.0, "the blood ecosystem, measured every 6 hours", "#666666"))
+
+    // 2x2 numbers
+    pulse_cell(mut svg_doc, anton, mono, mono_sb, mut scratch, 96.0, 330.0, fmt_commas(d.lines), "lines of blood", d.lines_delta)
+    pulse_cell(mut svg_doc, anton, mono, mono_sb, mut scratch, 640.0, 330.0, fmt_commas(d.stars), "stars tracked", d.stars_delta)
+    pulse_cell(mut svg_doc, anton, mono, mono_sb, mut scratch, 96.0, 448.0, fmt_commas(d.packages), "packages", d.packages_delta)
+    pulse_cell(mut svg_doc, anton, mono, mono_sb, mut scratch, 640.0, 448.0, fmt_commas(d.repos), "community repos", d.repos_delta)
+
+    // growth strip: stars over the recorded window
+    if d.spark.len() >= 2 {
+        let x0 = 96.0
+        let x1 = 1104.0
+        let ytop = 506.0
+        let ybot = 560.0
+        let t0 = d.spark[0].0
+        let t1 = d.spark[d.spark.len() - 1].0
+        let secs = if (t1 - t0) / 1_000_000_000 > 0 { (t1 - t0) / 1_000_000_000 } else { 1 }
+        let lo = d.spark[0].1
+        let hi = d.spark[0].1
+        for p in d.spark {
+            if p.1 < lo { lo = p.1 }
+            if p.1 > hi { hi = p.1 }
+        }
+        let span = if hi > lo { hi - lo } else { 1 }
+        let line = std.bytes.Bytes.with_capacity(d.spark.len() * 16)
+        let area = std.bytes.Bytes.with_capacity(d.spark.len() * 16 + 32)
+        let first = true
+        let lastx = x0
+        let lasty = ybot
+        for p in d.spark {
+            let fxp = x0 + (((p.0 - t0) / 1_000_000_000).to_f64() * (x1 - x0)) / secs.to_f64()
+            let fyp = ybot - ((p.1 - lo).to_f64() * (ybot - ytop)) / span.to_f64()
+            if first {
+                line.push_str("M${fx(fxp)} ${fx(fyp)}")
+                area.push_str("M${fx(fxp)} ${fx(ybot)}L${fx(fxp)} ${fx(fyp)}")
+            } else {
+                line.push_str("L${fx(fxp)} ${fx(fyp)}")
+                area.push_str("L${fx(fxp)} ${fx(fyp)}")
+            }
+            first = false
+            lastx = fxp
+            lasty = fyp
+        }
+        area.push_str("L${fx(lastx)} ${fx(ybot)}Z")
+        let darea = area.to_str() catch { std.Malformed { .. } => "" }
+        let dline = line.to_str() catch { std.Malformed { .. } => "" }
+        svg_doc.push_str("<path d=\"$darea\" fill=\"#1c070a\"/>")
+        svg_doc.push_str("<path d=\"$dline\" fill=\"none\" stroke=\"#dc1f3a\" stroke-width=\"4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+        svg_doc.push_str("<circle cx=\"${fx(lastx)}\" cy=\"${fx(lasty)}\" r=\"5\" fill=\"#ff4d64\"/>")
+    }
+
+    svg_doc.push_str("<line x1=\"96\" y1=\"582\" x2=\"1104\" y2=\"582\" stroke=\"#262626\" stroke-width=\"2\"/>")
+    svg_doc.push_str(text_path(mono, mut scratch, 20.0, 96.0, 612.0, 0.0, "bloodbank.sh/pulse — ${fmt_commas(d.accounts)} accounts building in blood · refreshed every 6h", "#666666"))
+    svg_doc.push_str("</svg>")
+
+    let svg_bytes = std.bytes.Bytes.into_vec(move svg_doc)
+    let surface = svg.render_with_background(svg_bytes.view_of(), OG_W, OG_H, svg.Rgba8 { r: 10, g: 10, b: 10, a: 255 }) catch {
+        e => fail CrawlError.Parse { msg: "svg render: ${svg.error_message(e)}" }
+    }
+    let samples: Vec<u16> = []
+    for i in 0..surface.pixels.len() {
+        let v = surface.pixels[i].to_u16()
+        samples.push((v << 8) | v)
+    }
+    let img16 = image.Image16 { width: OG_W.to_u32(), height: OG_H.to_u32(), color: image.ColorType.Rgba, samples: move samples }
+    let img = image.Image16.to_rgba8(img16) catch {
+        e => fail CrawlError.Parse { msg: "to_rgba8: ${std.text.show(e)}" }
+    }
+    image.png_encode(img) catch {
+        e => fail CrawlError.Parse { msg: "png: ${std.text.show(e)}" }
+    }
+}
+
 test "og wrap behaves like the TS version" {
     let lines = og_wrap("every package.blood on github with capabilities up front", 20, 3)
     assert lines.len() == 3

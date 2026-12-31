@@ -22,6 +22,10 @@ you depend on it, enforced by the compiler, not by trust.
 - **Open data** — the whole index as [JSON](https://bloodbank.sh/packages.json)
   (CORS-enabled), an [RSS feed](https://bloodbank.sh/feed.xml) of fresh packages,
   and [llms.txt](https://bloodbank.sh/llms.txt) for AI assistants.
+- **The pulse** ([bloodbank.sh/pulse](https://bloodbank.sh/pulse)) — ecosystem analytics
+  over time: packages, repos, stars and lines of blood, snapshotted every crawl into
+  `stats_snaps`, charted server-side, exported as [JSON](https://bloodbank.sh/pulse.json),
+  and baked into a live share card (`/og/pulse/<date>.png`) for posting anywhere.
 - **Dynamic OG cards** — per-package share images rendered server-side (SVG → resvg).
 - **Playground** — runs real `blood run` server-side, sandboxed by Blood's own
   capability checks plus process isolation (currently behind a feature flag).

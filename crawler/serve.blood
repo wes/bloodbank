@@ -151,6 +151,7 @@ pub fn build_sitemap(rows: Vec<MapRow>) -> str {
     let out = std.bytes.Bytes.with_capacity(16384)
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
     out.push_str("  <url><loc>$BASE_URL/</loc><priority>1.0</priority></url>\n")
+    out.push_str("  <url><loc>$BASE_URL/pulse</loc><priority>0.9</priority></url>\n")
     out.push_str("  <url><loc>$BASE_URL/bundled</loc><priority>0.8</priority></url>\n")
     out.push_str("  <url><loc>$BASE_URL/docs</loc><priority>0.8</priority></url>\n")
     for r in rows {
@@ -277,6 +278,25 @@ priv fn route_db(db_path: str, static_dir: str, path: str, query: str, now_ns: i
         }
         return resp_html(200, docs_landing(bundled, community))
     }
+    if path == "/pulse" {
+        let stats = q_stats(mut db)?
+        let now = q_pulse_now(mut db)?
+        let series = q_pulse_series(mut db)?
+        let gainers = q_star_gainers(mut db, 8)?
+        let cutoff = std.time.format_rfc3339(std.time.Timestamp { ns: now_ns - 7 * 86_400_000_000_000 })
+        let fresh = q_fresh_finds(mut db, cutoff, 8)?
+        return resp_html(200, pulse_page(PulseData { stats, now, series, gainers, fresh, now_ns }))
+    }
+    if path == "/stats" {
+        let r = http.Response.empty(301)
+        return http.Response.with_header(move r, "Location", "/pulse")
+    }
+    if path == "/pulse.json" {
+        let series = q_pulse_series(mut db)?
+        let generated = std.time.format_rfc3339(std.time.Timestamp { ns: now_ns })
+        let r = resp_text(build_pulse_json(series, generated), "application/json; charset=utf-8", "public, max-age=1800")
+        return http.Response.with_header(move r, "Access-Control-Allow-Origin", "*")
+    }
     if segs.len() >= 3 && segs[0] == "p" {
         let owner = segs[1].clone()
         let repo = segs[2].clone()
@@ -341,6 +361,36 @@ priv fn route_db(db_path: str, static_dir: str, path: str, query: str, now_ns: i
         }, fonts)?
         let r = http.Response.bytes(200, move png).with_content_type("image/png")
         return http.Response.with_header(move r, "Cache-Control", "public, max-age=3600")
+    }
+    // /og/pulse.png and /og/pulse/<datestamp>.png (the datestamp is a
+    // daily cache-buster for social cards; any value renders live data).
+    if segs.len() >= 2 && segs[0] == "og" && (segs[1] == "pulse.png" || segs[1] == "pulse") {
+        let stats = q_stats(mut db)?
+        let now = q_pulse_now(mut db)?
+        let series = q_pulse_series(mut db)?
+        let ln = metric_pts(series.clone(), 2)
+        let st = metric_pts(series.clone(), 3)
+        let pk = metric_pts(series.clone(), 0)
+        let rp = metric_pts(series.clone(), 1)
+        let iso = std.time.format_rfc3339(std.time.Timestamp { ns: now_ns })
+        let date_label = if iso.len() >= 16 { "${short_date(now_ns)} ${iso[0..4]} · ${iso[11..16]} utc" } else { "" }
+        let spark = if st.len() >= 2 { st.clone() } else { rp.clone() }
+        let fonts = load_og_fonts(static_dir.clone())?
+        let png = render_pulse_og(PulseOg {
+            date_label,
+            lines: stats.blood_lines,
+            lines_delta: fmt_delta_str(delta_week(ln)),
+            packages: stats.packages,
+            packages_delta: fmt_delta_str(delta_week(pk)),
+            repos: stats.repos,
+            repos_delta: fmt_delta_str(delta_week(rp)),
+            stars: now.total_stars,
+            stars_delta: fmt_delta_str(delta_week(st)),
+            accounts: now.accounts,
+            spark,
+        }, fonts)?
+        let r = http.Response.bytes(200, move png).with_content_type("image/png")
+        return http.Response.with_header(move r, "Cache-Control", "public, max-age=1800")
     }
     if segs.len() >= 4 && segs[0] == "og" && segs[1] == "p" {
         let owner = segs[2].clone()
